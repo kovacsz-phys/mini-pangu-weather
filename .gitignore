@@ -20,3 +20,8 @@ checkpoints/
 .DS_Store
 .AppleDouble
 .LSOverride
+
+# Temporary source backups
+*.backup
+*.m34-backup
+*.m34-repair-backup

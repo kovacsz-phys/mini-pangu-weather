@@ -101,3 +101,6 @@ __all__.extend(["ERA5LoadedData", "ERA5NetCDFLoader"])
 
 from .era5_multi_loader import ERA5MultiFileLoader
 __all__.append("ERA5MultiFileLoader")
+
+from .streaming_dataset import ERA5StreamingForecastDataset
+__all__.append("ERA5StreamingForecastDataset")

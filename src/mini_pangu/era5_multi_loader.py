@@ -341,4 +341,3 @@ class ERA5MultiFileLoader:
 
         normalizer.finalize()
         return normalizer
-

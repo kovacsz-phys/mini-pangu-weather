@@ -78,3 +78,18 @@ __all__.extend(["ModelConfig", "TrainingConfig", "ExperimentConfig"])
 
 from .experiment import ExperimentManager
 __all__.append("ExperimentManager")
+
+from .era5 import (
+    ERA5_DATASET,
+    ERA5RequestConfig,
+    ERA5DailyRequest,
+    ERA5DataSource,
+    plan_era5_requests,
+)
+__all__.extend([
+    "ERA5_DATASET",
+    "ERA5RequestConfig",
+    "ERA5DailyRequest",
+    "ERA5DataSource",
+    "plan_era5_requests",
+])

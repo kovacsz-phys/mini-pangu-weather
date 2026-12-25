@@ -32,24 +32,13 @@ _DIMENSION_ALIASES = {
     "level": ("pressure_level", "level", "isobaricInhPa"),
     "latitude": ("latitude", "lat"),
     "longitude": ("longitude", "lon"),
+    "expver": ("expver",),
 }
 
 
 @dataclass(frozen=True)
 class ERA5LoadedData:
-    """One daily ERA5 file converted to the model's tensor convention.
-
-    fields:
-        Float32 tensor with shape [T, C, Z, H, W].
-    timestamps:
-        Naive UTC datetimes, one per time step.
-    pressure_levels:
-        Pressure levels in hPa, in request order.
-    latitude:
-        Latitude in ascending order, from south to north.
-    longitude:
-        Longitude in ascending order, in the range [0, 360).
-    """
+    """One daily ERA5 file converted to [T, C, Z, H, W]."""
 
     fields: torch.Tensor
     timestamps: tuple[datetime, ...]
@@ -64,6 +53,10 @@ class ERA5LoadedData:
             raise ValueError("fields must have shape [T, C, Z, H, W]")
         if self.fields.dtype != torch.float32:
             raise TypeError("fields must have dtype torch.float32")
+        if not self.fields.is_floating_point():
+            raise TypeError("fields must be floating-point")
+        if not torch.isfinite(self.fields).all():
+            raise ValueError("fields contain non-finite values")
         if len(self.timestamps) != self.fields.shape[0]:
             raise ValueError("Timestamp count does not match tensor")
         if len(self.pressure_levels) != self.fields.shape[2]:
@@ -75,10 +68,13 @@ class ERA5LoadedData:
 
 
 class ERA5NetCDFLoader:
-    """Load and validate one daily ERA5 pressure-level NetCDF file.
+    """Load one daily ERA5 pressure-level NetCDF file.
 
-    netCDF4 is imported only when a file is actually opened. Tests and
-    alternative readers can inject a compatible dataset opener.
+    netCDF4 is imported lazily. An alternative dataset opener can be
+    injected for testing.
+
+    If an expver dimension is present, expver=1 is preferred and
+    expver=5 supplies fallback values where expver=1 is missing.
     """
 
     def __init__(
@@ -148,6 +144,14 @@ class ERA5NetCDFLoader:
             raise ValueError("Numeric time coordinate has no CF units")
 
         calendar = getattr(variable, "calendar", "standard")
+        if calendar not in (
+            "standard",
+            "gregorian",
+            "proleptic_gregorian",
+        ):
+            raise ValueError(
+                f"Unsupported ERA5 time calendar: {calendar!r}"
+            )
 
         try:
             from netCDF4 import num2date
@@ -168,18 +172,6 @@ class ERA5NetCDFLoader:
         for value in np.asarray(decoded).reshape(-1):
             if isinstance(value, datetime):
                 result.append(value.replace(tzinfo=None))
-            elif all(hasattr(value, part) for part in (
-                "year", "month", "day", "hour", "minute", "second"
-            )):
-                result.append(datetime(
-                    value.year,
-                    value.month,
-                    value.day,
-                    value.hour,
-                    value.minute,
-                    value.second,
-                    getattr(value, "microsecond", 0),
-                ))
             else:
                 raise ValueError(
                     f"Unsupported decoded time value: {value!r}"
@@ -225,6 +217,89 @@ class ERA5NetCDFLoader:
                 "global ERA5 grid"
             )
 
+    @staticmethod
+    def _dimension_indices(variable, channel):
+        dimensions = tuple(variable.dimensions)
+
+        if len(dimensions) not in (4, 5):
+            raise ValueError(
+                f"Variable {channel!r} must have four dimensions, "
+                "or five when expver is present"
+            )
+
+        result = {}
+        for logical_name, accepted_names in _DIMENSION_ALIASES.items():
+            matches = [
+                index
+                for index, dimension in enumerate(dimensions)
+                if dimension in accepted_names
+            ]
+
+            if logical_name == "expver" and not matches:
+                continue
+
+            if len(matches) != 1:
+                if logical_name == "expver":
+                    raise ValueError(
+                        f"Variable {channel!r} has ambiguous expver dimension"
+                    )
+                raise ValueError(
+                    f"Variable {channel!r} must contain exactly one "
+                    f"{logical_name} dimension; found {dimensions}"
+                )
+
+            result[logical_name] = matches[0]
+
+        if len(result) not in (4, 5):
+            raise ValueError(f"Invalid dimensions for {channel!r}")
+
+        if len(set(result.values())) != len(dimensions):
+            raise ValueError(
+                f"Variable {channel!r} has duplicate or unexpected dimensions"
+            )
+
+        return dimensions, result
+
+    @staticmethod
+    def _merge_expver(raw, expver_values):
+        """Prefer expver 1 and fill its missing cells from expver 5."""
+        values = np.asarray(expver_values).reshape(-1)
+
+        if len(values) != raw.shape[-1]:
+            raise ValueError("expver coordinate size does not match data")
+
+        if len(set(values.tolist())) != len(values):
+            raise ValueError("Duplicate expver coordinate values")
+
+        if any(value not in (1, 5) for value in values.tolist()):
+            raise ValueError(
+                f"Unsupported expver values: {values.tolist()}"
+            )
+
+        if len(values) == 1:
+            return raw[..., 0]
+
+        if len(values) != 2 or set(values.tolist()) != {1, 5}:
+            raise ValueError(
+                "Expected one expver value or the pair (1, 5)"
+            )
+
+        indices = {
+            int(value): index
+            for index, value in enumerate(values)
+        }
+
+        final = raw[..., indices[1]]
+        preliminary = raw[..., indices[5]]
+
+        merged = np.where(
+            np.isfinite(final),
+            final,
+            preliminary,
+        )
+
+        return np.asarray(merged, dtype=np.float32)
+
     def load_file(
         self,
         path: str | Path,
@@ -247,15 +322,21 @@ class ERA5NetCDFLoader:
                     aliases,
                     f"{coordinate} coordinate",
                 )
+
                 if coordinate == "time":
                     coordinates[coordinate] = self._decode_timestamps(
                         variable
                     )
                 else:
-                    coordinates[coordinate] = np.asarray(
+                    values = np.asarray(
                         variable[:],
                         dtype=np.float64,
                     ).reshape(-1)
+                    if not np.isfinite(values).all():
+                        raise ValueError(
+                            f"{coordinate} coordinate contains non-finite values"
+                        )
+                    coordinates[coordinate] = values
 
             timestamps = coordinates["time"]
             levels = coordinates["level"]
@@ -318,13 +399,13 @@ class ERA5NetCDFLoader:
             if len(set(latitude.tolist())) != len(latitude):
                 raise ValueError("Duplicate latitude coordinates")
 
-            if len(set((longitude % 360.0).tolist())) != len(longitude):
+            normalized_longitude = np.mod(longitude, 360.0)
+            if len(set(normalized_longitude.tolist())) != len(longitude):
                 raise ValueError(
                     "Duplicate longitude coordinates after periodic wrapping"
                 )
 
             latitude_order = np.argsort(latitude)
-            normalized_longitude = np.mod(longitude, 360.0)
             longitude_order = np.argsort(normalized_longitude)
 
             latitude = latitude[latitude_order]
@@ -332,6 +413,7 @@ class ERA5NetCDFLoader:
 
             self._validate_grid(latitude, longitude, request)
 
+            expver_coordinate = None
             channel_arrays = []
 
             for channel in request.variables:
@@ -347,41 +429,32 @@ class ERA5NetCDFLoader:
                     f"atmospheric variable {channel!r}",
                 )
 
-                dimensions = tuple(variable.dimensions)
-                dimension_indices = {}
+                dimensions, dimension_indices = self._dimension_indices(
+                    variable,
+                    channel,
+                )
 
-                for logical_name, accepted_names in _DIMENSION_ALIASES.items():
-                    matches = [
-                        index
-                        for index, dimension in enumerate(dimensions)
-                        if dimension in accepted_names
-                    ]
-                    if len(matches) != 1:
-                        raise ValueError(
-                            f"Variable {channel!r} must contain exactly "
-                            f"one {logical_name} dimension; "
-                            f"found dimensions {dimensions}"
-                        )
-                    dimension_indices[logical_name] = matches[0]
-
-                if len(dimensions) != 4:
-                    raise ValueError(
-                        f"Variable {channel!r} must have exactly four "
-                        f"dimensions; received {dimensions}"
-                    )
-
-                raw = np.ma.asarray(variable[:], dtype=np.float32)
-                raw = np.asarray(raw.filled(np.nan), dtype=np.float32)
-
-                if raw.ndim != 4:
-                    raise ValueError(
-                        f"Variable {channel!r} must be four-dimensional"
-                    )
+                canonical_names = [
+                    "time",
+                    "level",
+                    "latitude",
+                    "longitude",
+                ]
 
                 permutation = [
                     dimension_indices[name]
-                    for name in ("time", "level", "latitude", "longitude")
+                    for name in canonical_names
                 ]
+
+                has_expver = "expver" in dimension_indices
+                if has_expver:
+                    permutation.append(dimension_indices["expver"])
+
+                masked = np.ma.asarray(variable[:], dtype=np.float32)
+                raw = np.asarray(
+                    masked.filled(np.nan),
+                    dtype=np.float32,
+                )
                 raw = np.transpose(raw, axes=permutation)
 
                 expected_shape = (
@@ -391,11 +464,34 @@ class ERA5NetCDFLoader:
                     len(coordinates["longitude"]),
                 )
 
-                if raw.shape != expected_shape:
+                if raw.shape[:4] != expected_shape:
                     raise ValueError(
                         f"Variable {channel!r} shape {raw.shape} does not "
                         f"match coordinate shape {expected_shape}"
                     )
+
+                if has_expver:
+                    expver_variable = self._find_variable(
+                        dataset,
+                        _DIMENSION_ALIASES["expver"],
+                        "expver coordinate",
+                    )
+                    current_expver = np.asarray(
+                        expver_variable[:]
+                    ).reshape(-1)
+
+                    if expver_coordinate is None:
+                        expver_coordinate = current_expver
+                    elif not np.array_equal(
+                        expver_coordinate,
+                        current_expver,
+                    ):
+                        raise ValueError(
+                            "Atmospheric variables have inconsistent "
+                            "expver coordinates"
+                        )
+
+                    raw = self._merge_expver(raw, current_expver)
 
                 raw = raw[
                     time_order, :, :, :
@@ -407,7 +503,7 @@ class ERA5NetCDFLoader:
                 if not np.isfinite(raw).all():
                     raise ValueError(
                         f"Variable {channel!r} contains missing or "
-                        "non-finite values"
+                        "non-finite values after expver resolution"
                     )
 
                 channel_arrays.append(raw)

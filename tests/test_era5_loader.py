@@ -307,5 +307,177 @@ class TestERA5NetCDFLoader(unittest.TestCase):
             ERA5NetCDFLoader(coordinate_tolerance=0)
 
 
+    def test_expver_1_is_preferred_over_expver_5(self):
+        variables = dict(self.base)
+        original = self.base["t"].data
+
+        final = original.copy()
+        preliminary = original.copy()
+        final[:] = 11.0
+        preliminary[:] = 55.0
+
+        variables["expver"] = FakeVariable(
+            [5, 1],
+            ("expver",),
+        )
+        variables["t"] = FakeVariable(
+            np.stack([preliminary, final], axis=-1),
+            (
+                "valid_time",
+                "pressure_level",
+                "latitude",
+                "longitude",
+                "expver",
+            ),
+        )
+
+        result = self.make_loader(variables).load_file(
+            self.path,
+            self.request,
+        )
+
+        self.assertTrue(torch.all(result.fields[:, 0] == 11.0))
+
+    def test_expver_5_fills_missing_expver_1_cells(self):
+        variables = dict(self.base)
+        final = np.full(
+            (4, 3, 91, 180),
+            11.0,
+            dtype=np.float32,
+        )
+        preliminary = np.full_like(final, 55.0)
+
+        final[..., 0, 0] = np.nan
+
+        variables["expver"] = FakeVariable(
+            [1, 5],
+            ("expver",),
+        )
+        variables["t"] = FakeVariable(
+            np.stack([final, preliminary], axis=-1),
+            (
+                "valid_time",
+                "pressure_level",
+                "latitude",
+                "longitude",
+                "expver",
+            ),
+        )
+
+        result = self.make_loader(variables).load_file(
+            self.path,
+            self.request,
+        )
+
+        # Original latitude index 0 becomes the last index after the
+        # loader sorts latitude coordinates south-to-north.
+        self.assertTrue(
+            torch.all(result.fields[:, 0, :, -1, 0] == 55.0)
+        )
+        self.assertTrue(
+            torch.all(result.fields[:, 0, :, :-1, 0] == 11.0)
+        )
+        self.assertTrue(
+            torch.all(result.fields[:, 0, :, :, 1:] == 11.0)
+        )
+
+    def test_expver_dimension_with_single_version_is_supported(self):
+        variables = dict(self.base)
+        values = self.base["t"].data[..., np.newaxis]
+
+        variables["expver"] = FakeVariable(
+            [1],
+            ("expver",),
+        )
+        variables["t"] = FakeVariable(
+            values,
+            (
+                "valid_time",
+                "pressure_level",
+                "latitude",
+                "longitude",
+                "expver",
+            ),
+        )
+
+        result = self.make_loader(variables).load_file(
+            self.path,
+            self.request,
+        )
+        self.assertEqual(tuple(result.fields.shape), (4, 4, 3, 91, 180))
+
+    def test_expver_missing_all_versions_is_rejected(self):
+        variables = dict(self.base)
+        final = np.full((4, 3, 91, 180), np.nan, dtype=np.float32)
+        preliminary = np.full_like(final, np.nan)
+
+        variables["expver"] = FakeVariable(
+            [1, 5],
+            ("expver",),
+        )
+        variables["t"] = FakeVariable(
+            np.stack([final, preliminary], axis=-1),
+            (
+                "valid_time",
+                "pressure_level",
+                "latitude",
+                "longitude",
+                "expver",
+            ),
+        )
+
+        with self.assertRaises(ValueError):
+            self.make_loader(variables).load_file(
+                self.path,
+                self.request,
+            )
+
+    def test_unsupported_expver_value_is_rejected(self):
+        variables = dict(self.base)
+        values = self.base["t"].data[..., np.newaxis]
+
+        variables["expver"] = FakeVariable(
+            [9],
+            ("expver",),
+        )
+        variables["t"] = FakeVariable(
+            values,
+            (
+                "valid_time",
+                "pressure_level",
+                "latitude",
+                "longitude",
+                "expver",
+            ),
+        )
+
+        with self.assertRaises(ValueError):
+            self.make_loader(variables).load_file(
+                self.path,
+                self.request,
+            )
+
+    def test_missing_expver_coordinate_is_rejected(self):
+        variables = dict(self.base)
+        values = self.base["t"].data[..., np.newaxis]
+
+        variables["t"] = FakeVariable(
+            values,
+            (
+                "valid_time",
+                "pressure_level",
+                "latitude",
+                "longitude",
+                "expver",
+            ),
+        )
+
+        with self.assertRaises(ValueError):
+            self.make_loader(variables).load_file(
+                self.path,
+                self.request,
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

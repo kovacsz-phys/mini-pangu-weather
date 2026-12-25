@@ -118,6 +118,100 @@ class ExperimentManager:
 
         self.metrics_path.touch(exist_ok=False)
 
+    @classmethod
+    def reopen(
+        cls,
+        directory: str | Path,
+        config: ExperimentConfig,
+    ) -> "ExperimentManager":
+        """Reopen an unfinished experiment directory for checkpoint resumption."""
+        if not isinstance(config, ExperimentConfig):
+            raise TypeError("config must be an ExperimentConfig")
+
+        directory = Path(directory).expanduser().absolute()
+        if not directory.is_dir():
+            raise FileNotFoundError(
+                f"Experiment directory does not exist: {directory}"
+            )
+
+        manager = cls.__new__(cls)
+        manager.directory = directory
+        manager.config_path = directory / "config.json"
+        manager.metadata_path = directory / "metadata.json"
+        manager.metrics_path = directory / "metrics.jsonl"
+        manager.summary_path = directory / "summary.json"
+        manager.checkpoint_path = directory / "latest.pt"
+
+        required_files = (
+            manager.config_path,
+            manager.metadata_path,
+            manager.metrics_path,
+        )
+        missing = [str(item) for item in required_files if not item.is_file()]
+        if missing:
+            raise FileNotFoundError(
+                "Experiment is missing required files: " + ", ".join(missing)
+            )
+
+        if manager.summary_path.exists():
+            raise RuntimeError("Cannot resume a finalized experiment")
+
+        saved_config = ExperimentConfig.load_json(manager.config_path)
+        if saved_config.to_dict() != config.to_dict():
+            raise ValueError("Experiment configuration does not match")
+
+        try:
+            stored_metadata = json.loads(
+                manager.metadata_path.read_text(encoding="utf-8")
+            )
+            if not isinstance(stored_metadata, dict):
+                raise ValueError
+            name = stored_metadata["name"]
+            created_at = stored_metadata["created_at"]
+            datetime.fromisoformat(created_at)
+        except (OSError, KeyError, TypeError, ValueError) as error:
+            raise ValueError("Experiment metadata is invalid") from error
+
+        if not isinstance(name, str) or not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", name
+        ):
+            raise ValueError("Experiment metadata contains an invalid name")
+
+        manager.name = name
+        manager.config = config
+        manager.started_at = datetime.fromisoformat(created_at)
+        manager._start_time = time.perf_counter()
+        manager._finalized = False
+        manager._last_epoch = 0
+
+        try:
+            with manager.metrics_path.open("r", encoding="utf-8") as stream:
+                for line_number, line in enumerate(stream, start=1):
+                    if not line.strip():
+                        raise ValueError(
+                            f"Metric log contains an empty line at {line_number}"
+                        )
+                    record = json.loads(line)
+                    if not isinstance(record, dict):
+                        raise ValueError
+                    record = _json_safe(record, "metrics")
+                    epoch = record.get("epoch")
+                    expected = manager._last_epoch + 1
+                    if (
+                        not isinstance(epoch, int)
+                        or isinstance(epoch, bool)
+                        or epoch != expected
+                    ):
+                        raise ValueError(
+                            f"Metric log must contain contiguous epochs; "
+                            f"expected {expected} at line {line_number}"
+                        )
+                    manager._last_epoch = epoch
+        except (OSError, json.JSONDecodeError, TypeError, ValueError) as error:
+            raise ValueError("Experiment metric log is invalid") from error
+
+        return manager
+
     def log_epoch(self, metrics: dict[str, Any]) -> None:
         """Append one completed epoch record to the JSONL metric log."""
         if self._finalized:

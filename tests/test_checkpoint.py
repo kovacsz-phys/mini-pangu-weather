@@ -13,6 +13,7 @@ from torch.utils.data import DataLoader, TensorDataset
 from mini_pangu.checkpoint import (
     capture_rng_state,
     load_checkpoint,
+    load_checkpoint_normalization,
     load_inference_checkpoint,
     restore_rng_state,
     save_checkpoint,
@@ -202,6 +203,38 @@ class TestCheckpoint(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             restore_rng_state(state)
+
+    def test_checkpoint_normalization_can_be_restored_before_trainer(self):
+        trainer = self.make_trainer()
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "training.pt"
+            save_checkpoint(path, trainer)
+
+            restored = AtmosphericNormalization(
+                num_channels=1,
+                num_levels=1,
+            )
+            metadata = load_checkpoint_normalization(path, restored)
+
+        self.assertEqual(metadata, {})
+        self.assertTrue(restored.fitted.item())
+        self.assertTrue(torch.equal(restored.mean, trainer.normalization.mean))
+        self.assertTrue(torch.equal(restored.std, trainer.normalization.std))
+
+    def test_checkpoint_normalization_rejects_incompatible_dimensions(self):
+        trainer = self.make_trainer()
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "training.pt"
+            save_checkpoint(path, trainer)
+
+            incompatible = AtmosphericNormalization(
+                num_channels=2,
+                num_levels=1,
+            )
+            with self.assertRaises(RuntimeError):
+                load_checkpoint_normalization(path, incompatible)
 
     def test_training_checkpoint_round_trip(self):
         set_seed(42)

@@ -6,7 +6,9 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from unittest.mock import patch
 
+import mini_pangu.era5_training as runner_module
 from mini_pangu.config import ExperimentConfig, ModelConfig, TrainingConfig
 from mini_pangu.era5 import ERA5RequestConfig
 from mini_pangu.era5_loader import ERA5LoadedData
@@ -46,7 +48,7 @@ class FakeDailyLoader:
 
 
 class TestRunStreamingExperiment(unittest.TestCase):
-    def make_config(self, workers=0):
+    def make_config(self, workers=0, epochs=1):
         return ExperimentConfig(
             model=ModelConfig(
                 in_channels=4,
@@ -60,7 +62,7 @@ class TestRunStreamingExperiment(unittest.TestCase):
                 use_relative_position_bias=False,
             ),
             training=TrainingConfig(
-                epochs=1,
+                epochs=epochs,
                 batch_size=2,
                 learning_rate=1e-3,
                 weight_decay=0.0,
@@ -126,6 +128,92 @@ class TestRunStreamingExperiment(unittest.TestCase):
                 self.assertEqual(loader.calls[str(path.resolve())], 2)
             for path in args["validation_paths"]:
                 self.assertEqual(loader.calls[str(path.resolve())], 1)
+
+    def test_interrupted_experiment_resumes_without_refitting_normalization(self):
+        train = self.make_requests(1, 2)
+        validation = self.make_requests(3, 1)
+        loader = FakeDailyLoader()
+
+        with tempfile.TemporaryDirectory() as root:
+            args = self.make_arguments(root, loader, train, validation)
+            args["config"] = self.make_config(epochs=2)
+
+            original_save = runner_module.save_checkpoint
+            save_calls = 0
+
+            def save_then_interrupt(*call_args, **call_kwargs):
+                nonlocal save_calls
+                original_save(*call_args, **call_kwargs)
+                save_calls += 1
+                if save_calls == 1:
+                    raise RuntimeError("simulated interruption")
+
+            with patch.object(
+                runner_module,
+                "save_checkpoint",
+                side_effect=save_then_interrupt,
+            ):
+                with self.assertRaisesRegex(
+                    RuntimeError, "simulated interruption"
+                ):
+                    run_streaming_experiment(**args)
+
+            experiment_directories = list(Path(root).iterdir())
+            self.assertEqual(len(experiment_directories), 1)
+            experiment_directory = experiment_directories[0]
+            checkpoint = experiment_directory / "latest.pt"
+            metrics = experiment_directory / "metrics.jsonl"
+
+            self.assertTrue(checkpoint.is_file())
+            self.assertEqual(metrics.read_text(encoding="utf-8"), "")
+
+            # Two training files were read once for normalization and once
+            # during the interrupted first epoch. Validation was read once.
+            for file_path in args["train_paths"]:
+                self.assertEqual(loader.calls[str(file_path.resolve())], 2)
+            for file_path in args["validation_paths"]:
+                self.assertEqual(loader.calls[str(file_path.resolve())], 1)
+
+            # A different normalization epsilon must be rejected before
+            # any ERA5 files are read during resumption.
+            calls_before_rejection = loader.calls.copy()
+            with self.assertRaisesRegex(ValueError, "metadata does not match"):
+                run_streaming_experiment(
+                    **args,
+                    resume_from=experiment_directory,
+                    normalization_eps=2e-6,
+                )
+            self.assertEqual(loader.calls, calls_before_rejection)
+
+            experiment, trainer = run_streaming_experiment(
+                **args,
+                resume_from=experiment_directory,
+            )
+
+            self.assertEqual(trainer.completed_epochs, 2)
+            self.assertEqual(len(trainer.history), 2)
+            self.assertEqual(
+                [record["epoch"] for record in trainer.history],
+                [1, 2],
+            )
+
+            logged = [
+                __import__("json").loads(line)
+                for line in metrics.read_text(encoding="utf-8").splitlines()
+            ]
+            self.assertEqual(
+                [record["epoch"] for record in logged],
+                [1, 2],
+            )
+            self.assertEqual(logged, trainer.history)
+            self.assertTrue(experiment.summary_path.is_file())
+
+            # Normalization was not fitted again. Only the second training
+            # epoch and second validation epoch read the daily files.
+            for file_path in args["train_paths"]:
+                self.assertEqual(loader.calls[str(file_path.resolve())], 3)
+            for file_path in args["validation_paths"]:
+                self.assertEqual(loader.calls[str(file_path.resolve())], 2)
 
     def test_overlapping_splits_are_rejected_before_reading(self):
         train = self.make_requests(1, 1)

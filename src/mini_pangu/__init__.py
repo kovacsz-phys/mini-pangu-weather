@@ -61,6 +61,7 @@ from .checkpoint import (
     restore_rng_state,
     save_checkpoint,
     load_checkpoint,
+    load_checkpoint_normalization,
     save_inference_checkpoint,
     load_inference_checkpoint,
 )
@@ -69,6 +70,7 @@ __all__.extend([
     "restore_rng_state",
     "save_checkpoint",
     "load_checkpoint",
+    "load_checkpoint_normalization",
     "save_inference_checkpoint",
     "load_inference_checkpoint",
 ])

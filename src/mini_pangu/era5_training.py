@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import time
 from datetime import timedelta
@@ -11,7 +12,11 @@ from typing import Sequence
 import torch
 from torch.utils.data import DataLoader
 
-from .checkpoint import save_checkpoint
+from .checkpoint import (
+    load_checkpoint,
+    load_checkpoint_normalization,
+    save_checkpoint,
+)
 from .config import ExperimentConfig
 from .experiment import ExperimentManager
 from .loss import LatitudeWeightedMSELoss
@@ -75,20 +80,19 @@ def run_streaming_experiment(
     expected_interval: timedelta | None = timedelta(hours=6),
     normalization_eps: float = 1e-6,
     metadata: dict | None = None,
+    resume_from: str | Path | None = None,
 ) -> tuple[ExperimentManager, ForecastTrainer]:
-    """Run a fresh, checkpointed experiment over streamed ERA5 daily files.
+    """Run or resume a checkpointed experiment over streamed ERA5 files.
 
-    The normalization statistics are fitted exclusively on the training split.
-    One epoch is trained per loop iteration and the latest checkpoint is saved
-    after every completed epoch.
+    Fresh experiments fit normalization exclusively on the training split.
+    Resumed experiments restore normalization and training state from the
+    existing checkpoint without refitting it.
 
-    Returns:
-        The ExperimentManager and the completed ForecastTrainer.
+    A checkpoint is saved after every completed epoch, before its metrics
+    record is appended. On resumption, missing metric records are recovered
+    from checkpoint history.
 
-    Notes:
-        Streaming DataLoaders currently require num_workers=0.
-        This function starts a fresh experiment; use load_checkpoint separately
-        when implementing a resumed run.
+    Streaming DataLoaders currently require num_workers=0.
     """
     if not isinstance(config, ExperimentConfig):
         raise TypeError("config must be an ExperimentConfig")
@@ -152,12 +156,85 @@ def run_streaming_experiment(
     if multi_file_loader is None:
         multi_file_loader = ERA5MultiFileLoader()
 
-    if not callable(getattr(multi_file_loader, "fit_normalization", None)):
-        raise TypeError("multi_file_loader must provide fit_normalization")
     if not callable(getattr(multi_file_loader, "iter_files", None)):
         raise TypeError("multi_file_loader must provide iter_files")
 
+    if resume_from is None and not callable(
+        getattr(multi_file_loader, "fit_normalization", None)
+    ):
+        raise TypeError("multi_file_loader must provide fit_normalization")
+
     horizon = timedelta(hours=config.model.forecast_horizon_hours)
+
+    run_metadata = {
+        "training_dates": sorted(date.isoformat() for date in train_dates),
+        "validation_dates": sorted(date.isoformat() for date in validation_dates),
+        "forecast_horizon_hours": config.model.forecast_horizon_hours,
+        "expected_interval_seconds": (
+            expected_interval.total_seconds()
+            if expected_interval is not None
+            else None
+        ),
+        "normalization_fit": "training_split_only",
+        "normalization_eps": float(normalization_eps),
+        "num_workers": 0,
+        "user_metadata": metadata or {},
+    }
+
+    try:
+        run_metadata = json.loads(
+            json.dumps(run_metadata, allow_nan=False)
+        )
+    except (TypeError, ValueError) as error:
+        raise ValueError("experiment metadata must be JSON-safe") from error
+
+    if resume_from is None:
+        experiment = None
+        normalization = multi_file_loader.fit_normalization(
+            train_paths,
+            train_requests,
+            expected_interval=expected_interval,
+            eps=normalization_eps,
+        )
+        checkpoint_metadata = None
+    else:
+        experiment = ExperimentManager.reopen(resume_from, config)
+
+        if not experiment.checkpoint_path.is_file():
+            raise FileNotFoundError(
+                "Resumable experiment is missing latest.pt checkpoint"
+            )
+
+        try:
+            stored_metadata = json.loads(
+                experiment.metadata_path.read_text(encoding="utf-8")
+            )
+        except (OSError, json.JSONDecodeError) as error:
+            raise ValueError("Experiment metadata is invalid") from error
+
+        if (
+            not isinstance(stored_metadata, dict)
+            or stored_metadata.get("metadata") != run_metadata
+        ):
+            raise ValueError("Experiment run metadata does not match")
+
+        normalization = AtmosphericNormalization(
+            num_channels=variable_count,
+            num_levels=len(train_requests[0].pressure_levels),
+            eps=normalization_eps,
+        )
+        checkpoint_metadata = load_checkpoint_normalization(
+            experiment.checkpoint_path,
+            normalization,
+        )
+
+        expected_checkpoint_metadata = {
+            "experiment_directory": str(experiment.directory.absolute()),
+            "config": config.to_dict(),
+            "run_metadata": run_metadata,
+        }
+        if checkpoint_metadata != expected_checkpoint_metadata:
+            raise ValueError("Checkpoint metadata does not match the experiment")
 
     # Construct both datasets before fitting or creating an experiment.
     train_dataset = ERA5StreamingForecastDataset(
@@ -175,16 +252,7 @@ def run_streaming_experiment(
         expected_interval=expected_interval,
     )
 
-    # Fit statistics on training files only. Validation data is never read here.
-    normalization: AtmosphericNormalization = (
-        multi_file_loader.fit_normalization(
-            train_paths,
-            train_requests,
-            expected_interval=expected_interval,
-            eps=normalization_eps,
-        )
-    )
-
+    # Fresh runs fit on training files; resumed runs use checkpoint statistics.
     if not isinstance(normalization, AtmosphericNormalization):
         raise TypeError(
             "fit_normalization must return an AtmosphericNormalization"
@@ -235,30 +303,55 @@ def run_streaming_experiment(
         min_delta=config.training.min_delta,
     )
 
-    run_metadata = {
-        "training_dates": sorted(date.isoformat() for date in train_dates),
-        "validation_dates": sorted(date.isoformat() for date in validation_dates),
-        "forecast_horizon_hours": config.model.forecast_horizon_hours,
-        "expected_interval_seconds": (
-            expected_interval.total_seconds()
-            if expected_interval is not None
-            else None
-        ),
-        "normalization_fit": "training_split_only",
-        "num_workers": 0,
-        "user_metadata": metadata or {},
-    }
+    if resume_from is None:
+        experiment = ExperimentManager(
+            root=experiment_root,
+            name=experiment_name,
+            config=config,
+            metadata=run_metadata,
+        )
+    else:
+        restored_metadata = load_checkpoint(
+            experiment.checkpoint_path,
+            trainer,
+            train_loader=train_loader,
+            validation_loader=validation_loader,
+        )
+        if restored_metadata != checkpoint_metadata:
+            raise ValueError("Checkpoint metadata changed during restoration")
 
-    experiment = ExperimentManager(
-        root=experiment_root,
-        name=experiment_name,
-        config=config,
-        metadata=run_metadata,
-    )
+        if trainer.completed_epochs > config.training.epochs:
+            raise ValueError(
+                "Checkpoint completed_epochs exceeds configured epochs"
+            )
+
+        try:
+            with experiment.metrics_path.open("r", encoding="utf-8") as stream:
+                logged_records = [json.loads(line) for line in stream]
+        except (OSError, json.JSONDecodeError) as error:
+            raise ValueError("Experiment metric log is invalid") from error
+
+        if len(logged_records) > len(trainer.history):
+            raise ValueError("Metric log is ahead of checkpoint history")
+
+        for logged, saved in zip(logged_records, trainer.history):
+            if logged != saved:
+                raise ValueError(
+                    "Metric log conflicts with checkpoint history"
+                )
+
+        # Recover an epoch whose checkpoint was saved before metrics logging.
+        experiment.log_history(
+            trainer.history,
+            start_epoch=experiment._last_epoch,
+        )
 
     started = time.perf_counter()
 
-    for _ in range(config.training.epochs):
+    while (
+        trainer.completed_epochs < config.training.epochs
+        and not trainer.stopped
+    ):
         previous_epochs = trainer.completed_epochs
         trainer.fit(
             train_loader,
@@ -277,7 +370,7 @@ def run_streaming_experiment(
             train_loader=train_loader,
             validation_loader=validation_loader,
             metadata={
-                "experiment_directory": str(experiment.directory),
+                "experiment_directory": str(experiment.directory.absolute()),
                 "config": config.to_dict(),
                 "run_metadata": run_metadata,
             },

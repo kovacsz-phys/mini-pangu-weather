@@ -217,6 +217,59 @@ def save_checkpoint(
     _atomic_torch_save(payload, path)
 
 
+def load_checkpoint_normalization(
+    path: str | Path,
+    normalization: AtmosphericNormalization,
+    map_location: str | torch.device = "cpu",
+) -> dict[str, Any]:
+    """Restore fitted normalization before constructing a ForecastTrainer.
+
+    This permits resuming without rereading the training split to refit
+    normalization. Only load checkpoint files that you trust.
+    """
+    if not isinstance(normalization, AtmosphericNormalization):
+        raise TypeError(
+            "normalization must be an AtmosphericNormalization instance"
+        )
+
+    payload = torch.load(
+        Path(path).expanduser(),
+        map_location=map_location,
+        weights_only=False,
+    )
+
+    if not isinstance(payload, dict):
+        raise ValueError("Checkpoint must contain a dictionary")
+
+    if payload.get("version") != CHECKPOINT_VERSION:
+        raise ValueError("Unsupported checkpoint version")
+
+    required = {
+        "version",
+        "model",
+        "optimizer",
+        "scheduler",
+        "normalization",
+        "training",
+        "rng",
+        "loader_generators",
+        "metadata",
+    }
+    if set(payload) != required:
+        raise ValueError("Checkpoint has an invalid structure")
+
+    state = payload["normalization"]
+    if not isinstance(state, dict):
+        raise ValueError("Checkpoint normalization state is invalid")
+
+    normalization.load_state_dict(state, strict=True)
+
+    if not normalization.fitted.item():
+        raise ValueError("Checkpoint contains unfitted normalization")
+
+    return payload["metadata"]
+
+
 def load_checkpoint(
     path: str | Path,
     trainer: ForecastTrainer,

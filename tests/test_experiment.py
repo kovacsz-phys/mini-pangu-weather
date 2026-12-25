@@ -141,6 +141,67 @@ class TestExperimentManager(unittest.TestCase):
         self.assertEqual(manager.metrics_path.read_text(), "")
         self.assertEqual(manager._last_epoch, 0)
 
+    def test_reopen_restores_existing_experiment_and_epoch(self):
+        manager = self.make_manager()
+        manager.log_epoch({"epoch": 1, "validation_loss": 1.0})
+        manager.log_epoch({"epoch": 2, "validation_loss": 0.8})
+
+        reopened = ExperimentManager.reopen(manager.directory, self.config)
+
+        self.assertEqual(reopened.directory, manager.directory)
+        self.assertEqual(reopened._last_epoch, 2)
+        self.assertEqual(reopened.name, manager.name)
+        self.assertEqual(reopened.config.to_dict(), self.config.to_dict())
+
+        reopened.log_history(
+            [
+                {"epoch": 1, "validation_loss": 1.0},
+                {"epoch": 2, "validation_loss": 0.8},
+                {"epoch": 3, "validation_loss": 0.7},
+            ],
+            start_epoch=2,
+        )
+
+        records = [
+            json.loads(line)
+            for line in reopened.metrics_path.read_text().splitlines()
+        ]
+        self.assertEqual([item["epoch"] for item in records], [1, 2, 3])
+
+    def test_reopen_rejects_configuration_mismatch(self):
+        manager = self.make_manager()
+        other_config = ExperimentConfig(
+            model=ModelConfig(depth=3),
+            training=TrainingConfig(epochs=3, device="cpu"),
+        )
+        with self.assertRaisesRegex(ValueError, "configuration"):
+            ExperimentManager.reopen(manager.directory, other_config)
+
+    def test_reopen_rejects_finalized_experiment(self):
+        manager = self.make_manager()
+        from types import SimpleNamespace
+        manager.finalize(
+            SimpleNamespace(
+                history=[],
+                completed_epochs=0,
+                best_loss=float("inf"),
+                stopped=False,
+            ),
+            elapsed_seconds=0,
+        )
+        with self.assertRaisesRegex(RuntimeError, "finalized"):
+            ExperimentManager.reopen(manager.directory, self.config)
+
+    def test_reopen_rejects_non_contiguous_metric_log(self):
+        manager = self.make_manager()
+        manager.metrics_path.write_text(
+            '{"epoch": 1, "validation_loss": 1.0}\\n'
+            '{"epoch": 3, "validation_loss": 0.7}\\n',
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, "metric log"):
+            ExperimentManager.reopen(manager.directory, self.config)
+
     def test_finalize_writes_summary(self):
         manager = self.make_manager()
         history = [

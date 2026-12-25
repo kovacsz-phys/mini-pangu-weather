@@ -104,3 +104,7 @@ __all__.append("ERA5MultiFileLoader")
 
 from .streaming_dataset import ERA5StreamingForecastDataset
 __all__.append("ERA5StreamingForecastDataset")
+
+from .era5_training import run_streaming_experiment
+
+__all__.append("run_streaming_experiment")

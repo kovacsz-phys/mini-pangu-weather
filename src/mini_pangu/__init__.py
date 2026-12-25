@@ -43,3 +43,6 @@ __all__.append("PatchExpansionDecoder3D")
 
 from .forecast_model_3d import MiniPanguForecastModel3D
 __all__.append("MiniPanguForecastModel3D")
+
+from .normalization import AtmosphericNormalization
+__all__.append("AtmosphericNormalization")

@@ -52,3 +52,6 @@ __all__.append("AtmosphericForecastDataset")
 
 from .loss import LatitudeWeightedMSELoss
 __all__.append("LatitudeWeightedMSELoss")
+
+from .trainer import ForecastTrainer, select_device, set_seed
+__all__.extend(["ForecastTrainer", "select_device", "set_seed"])

@@ -46,3 +46,6 @@ __all__.append("MiniPanguForecastModel3D")
 
 from .normalization import AtmosphericNormalization
 __all__.append("AtmosphericNormalization")
+
+from .dataset import AtmosphericForecastDataset
+__all__.append("AtmosphericForecastDataset")

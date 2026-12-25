@@ -37,3 +37,6 @@ __all__.append("TransformerStage3D")
 
 from .encoder_3d import MiniPanguEncoder3D
 __all__.append("MiniPanguEncoder3D")
+
+from .decoder_3d import PatchExpansionDecoder3D
+__all__.append("PatchExpansionDecoder3D")

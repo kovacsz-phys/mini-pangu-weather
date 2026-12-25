@@ -28,7 +28,7 @@ class TestRealNetCDFStreamingExperiment(unittest.TestCase):
 
         request_config = ERA5RequestConfig(
             start_date=date(2020, 1, 1),
-            end_date=date(2020, 1, 3),
+            end_date=date(2020, 1, 4),
             grid=(2.0, 2.0),
         )
 
@@ -44,7 +44,7 @@ class TestRealNetCDFStreamingExperiment(unittest.TestCase):
             self.create_netcdf_file(
                 path,
                 request.request_date,
-                base_value=(0.0, 10.0, 100.0)[index],
+                base_value=(0.0, 10.0, 100.0, 110.0)[index],
             )
 
     def tearDown(self):
@@ -137,7 +137,7 @@ class TestRealNetCDFStreamingExperiment(unittest.TestCase):
                 variable[:] = base + channel_index * 2.0
 
     @staticmethod
-    def make_experiment_config():
+    def make_experiment_config(forecast_horizon_hours=6):
         return ExperimentConfig(
             model=ModelConfig(
                 in_channels=4,
@@ -149,7 +149,7 @@ class TestRealNetCDFStreamingExperiment(unittest.TestCase):
                 window_size=(1, 4, 4),
                 mlp_ratio=2.0,
                 use_relative_position_bias=False,
-                forecast_horizon_hours=6,
+                forecast_horizon_hours=forecast_horizon_hours,
             ),
             training=TrainingConfig(
                 epochs=1,
@@ -216,6 +216,59 @@ class TestRealNetCDFStreamingExperiment(unittest.TestCase):
             1,
         )
 
+
+    def test_real_netcdf_files_train_twenty_four_hour_forecast(self):
+        # Two training days and two separate validation days.
+        train_paths = self.paths[:2]
+        train_requests = self.requests[:2]
+        validation_paths = self.paths[2:]
+        validation_requests = self.requests[2:]
+
+        experiment, trainer = run_streaming_experiment(
+            train_paths=train_paths,
+            train_requests=train_requests,
+            validation_paths=validation_paths,
+            validation_requests=validation_requests,
+            pressure_hpa=[500.0, 700.0, 850.0],
+            latitude_deg=np.arange(-90.0, 90.1, 2.0).tolist(),
+            longitude_deg=np.arange(0.0, 360.0, 2.0).tolist(),
+            experiment_root=self.root / "experiments",
+            experiment_name="real-netcdf-24h-smoke",
+            config=self.make_experiment_config(
+                forecast_horizon_hours=24
+            ),
+            multi_file_loader=ERA5MultiFileLoader(),
+        )
+
+        self.assertEqual(trainer.completed_epochs, 1)
+        self.assertEqual(len(trainer.history), 1)
+        self.assertEqual(trainer.model.forecast_horizon_hours, 24)
+
+        record = trainer.history[0]
+        self.assertEqual(record["epoch"], 1)
+
+        for key in (
+            "train_loss",
+            "train_mse",
+            "train_mae",
+            "validation_loss",
+            "validation_mse",
+            "validation_mae",
+            "learning_rate",
+        ):
+            self.assertTrue(np.isfinite(record[key]), key)
+
+        # Validation values around 100 and 110 must not enter normalization.
+        self.assertTrue(trainer.normalization.fitted.item())
+        self.assertTrue(torch.all(trainer.normalization.mean < 20.0))
+
+        self.assertTrue(experiment.checkpoint_path.is_file())
+        self.assertTrue(experiment.metrics_path.is_file())
+        self.assertTrue(experiment.summary_path.is_file())
+        self.assertEqual(
+            len(experiment.metrics_path.read_text().splitlines()),
+            1,
+        )
 
 if __name__ == "__main__":
     unittest.main()

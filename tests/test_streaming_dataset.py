@@ -169,6 +169,65 @@ class TestERA5StreamingForecastDataset(unittest.TestCase):
         self.assertTrue(torch.all(pairs[2][0] == 1))
         self.assertTrue(torch.all(pairs[2][1] == 2))
 
+    def test_twenty_four_hour_pairs_cross_daily_file_boundary(self):
+        dataset = self.make_dataset(
+            forecast_horizon=timedelta(hours=24),
+        )
+
+        pairs = list(dataset)
+
+        # Each of the four day-1 timestamps has an exact day-2 target.
+        self.assertEqual(len(pairs), 4)
+
+        for inputs, targets in pairs:
+            self.assertTrue(torch.all(inputs == 1))
+            self.assertTrue(torch.all(targets == 2))
+
+    def test_twenty_four_hour_horizon_does_not_bridge_missing_day(self):
+        dataset = self.make_dataset(
+            days=(1, 3),
+            forecast_horizon=timedelta(hours=24),
+            expected_interval=None,
+        )
+
+        pairs = list(dataset)
+
+        # Day 1 and day 3 are 48 hours apart. No exact 24-hour
+        # target timestamps exist in the supplied files.
+        self.assertEqual(len(pairs), 0)
+
+    def test_twenty_four_hour_pairs_do_not_cross_dataset_splits(self):
+        training = self.make_dataset(
+            days=(1,),
+            forecast_horizon=timedelta(hours=24),
+        )
+        validation = self.make_dataset(
+            days=(2,),
+            forecast_horizon=timedelta(hours=24),
+        )
+
+        self.assertEqual(list(training), [])
+        self.assertEqual(list(validation), [])
+
+    def test_dataloader_batches_twenty_four_hour_pairs(self):
+        dataset = self.make_dataset(
+            forecast_horizon=timedelta(hours=24),
+        )
+
+        loader = DataLoader(
+            dataset,
+            batch_size=4,
+            shuffle=False,
+            num_workers=0,
+        )
+
+        inputs, targets = next(iter(loader))
+
+        self.assertEqual(inputs.shape, (4, 4, 3, 2, 2))
+        self.assertEqual(targets.shape, (4, 4, 3, 2, 2))
+        self.assertTrue(torch.all(inputs == 1))
+        self.assertTrue(torch.all(targets == 2))
+
     def test_missing_day_does_not_create_false_boundary_pair(self):
         dataset = self.make_dataset(
             days=(1, 3),

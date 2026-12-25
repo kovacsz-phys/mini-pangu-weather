@@ -11,6 +11,7 @@ import torch
 
 from .era5 import ERA5DailyRequest
 from .era5_loader import ERA5LoadedData, ERA5NetCDFLoader
+from .normalization import AtmosphericNormalization
 
 
 class ERA5MultiFileLoader:
@@ -300,3 +301,44 @@ class ERA5MultiFileLoader:
             latitude=first.latitude.copy(),
             longitude=first.longitude.copy(),
         )
+
+    def fit_normalization(
+        self,
+        paths: Iterable[str | Path],
+        requests: Iterable[ERA5DailyRequest],
+        expected_interval: timedelta | None = timedelta(hours=6),
+        eps: float = 1e-6,
+    ) -> AtmosphericNormalization:
+        """Fit normalization statistics by streaming daily training files.
+
+        Each daily tensor has shape [T, C, Z, H, W]. Its time dimension
+        is treated as the batch dimension by AtmosphericNormalization.
+
+        Only the current daily tensor is processed at a time.
+        """
+        paths = list(paths)
+        requests = list(requests)
+
+        # Validate and sort before constructing the normalizer.
+        entries = self._prepare_entries(paths, requests)
+        first_request = entries[0][1]
+
+        normalizer = AtmosphericNormalization(
+            num_channels=len(first_request.variables),
+            num_levels=len(first_request.pressure_levels),
+            eps=eps,
+        )
+
+        sorted_paths = [path for path, _ in entries]
+        sorted_requests = [request for _, request in entries]
+
+        for daily in self.iter_files(
+            sorted_paths,
+            sorted_requests,
+            expected_interval=expected_interval,
+        ):
+            normalizer.update(daily.fields)
+
+        normalizer.finalize()
+        return normalizer
+

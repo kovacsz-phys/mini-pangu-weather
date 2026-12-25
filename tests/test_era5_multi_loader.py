@@ -15,6 +15,7 @@ from mini_pangu.era5 import (
     ERA5DailyRequest,
 )
 from mini_pangu.era5_loader import ERA5LoadedData
+from mini_pangu import AtmosphericNormalization
 from mini_pangu.era5_multi_loader import ERA5MultiFileLoader
 
 
@@ -396,6 +397,106 @@ class TestERA5MultiFileLoader(unittest.TestCase):
     def test_rejects_loader_without_load_file(self):
         with self.assertRaises(TypeError):
             ERA5MultiFileLoader(object())
+
+
+    def test_fit_normalization_matches_concatenated_statistics(self):
+        normalizer = self.loader.fit_normalization(
+            self.paths,
+            self.requests,
+        )
+
+        all_fields = torch.cat(
+            [self.data[f"day{day}.nc"].fields for day in (1, 2, 3)],
+            dim=0,
+        )
+
+        expected_mean = all_fields.mean(dim=(0, 3, 4))
+        expected_std = all_fields.std(
+            dim=(0, 3, 4),
+            correction=0,
+        )
+
+        self.assertIsInstance(
+            normalizer,
+            AtmosphericNormalization,
+        )
+        self.assertTrue(normalizer.fitted.item())
+
+        self.assertTrue(torch.allclose(
+            normalizer.mean,
+            expected_mean,
+            atol=1e-6,
+            rtol=1e-6,
+        ))
+
+        self.assertTrue(torch.allclose(
+            normalizer.std,
+            expected_std,
+            atol=1e-6,
+            rtol=1e-6,
+        ))
+
+    def test_fit_normalization_processes_each_file_once(self):
+        normalizer = self.loader.fit_normalization(
+            self.paths,
+            self.requests,
+        )
+
+        self.assertTrue(normalizer.fitted.item())
+        self.assertEqual(len(self.fake_loader.calls), 3)
+
+    def test_fit_normalization_sorts_shuffled_files(self):
+        normalizer = self.loader.fit_normalization(
+            [self.paths[2], self.paths[0], self.paths[1]],
+            [self.requests[2], self.requests[0], self.requests[1]],
+        )
+
+        self.assertTrue(normalizer.fitted.item())
+
+        self.assertEqual(
+            [request.request_date for _, request in self.fake_loader.calls],
+            [
+                date(2020, 1, 1),
+                date(2020, 1, 2),
+                date(2020, 1, 3),
+            ],
+        )
+
+    def test_fit_normalization_rejects_empty_input(self):
+        with self.assertRaises(ValueError):
+            self.loader.fit_normalization([], [])
+
+    def test_fit_normalization_rejects_inconsistent_files(self):
+        altered = ERA5DailyRequest(
+            request_date=date(2020, 1, 2),
+            variables=DEFAULT_VARIABLES[:3],
+            pressure_levels=DEFAULT_PRESSURE_LEVELS,
+            times=DEFAULT_TIMES,
+            grid=(2.0, 2.0),
+        )
+
+        with self.assertRaisesRegex(ValueError, "variables"):
+            self.loader.fit_normalization(
+                self.paths[:2],
+                [self.requests[0], altered],
+            )
+
+    def test_fit_normalization_respects_epsilon(self):
+        normalizer = self.loader.fit_normalization(
+            self.paths,
+            self.requests,
+            eps=1e-4,
+        )
+
+        self.assertEqual(normalizer.eps, 1e-4)
+
+    def test_fit_normalization_rejects_invalid_epsilon(self):
+        with self.assertRaises(ValueError):
+            self.loader.fit_normalization(
+                self.paths[:1],
+                self.requests[:1],
+                eps=0,
+            )
 
 
 if __name__ == "__main__":

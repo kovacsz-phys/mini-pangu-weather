@@ -119,3 +119,14 @@ from .hierarchical_rollout import (
     hierarchical_forecast,
 )
 __all__.extend(["HierarchicalForecast", "hierarchical_forecast"])
+
+from .inference import (
+    InferenceBundle,
+    export_inference_checkpoint,
+    load_hierarchical_checkpoints,
+)
+__all__.extend([
+    "InferenceBundle",
+    "export_inference_checkpoint",
+    "load_hierarchical_checkpoints",
+])

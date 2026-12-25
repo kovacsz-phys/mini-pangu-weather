@@ -5,6 +5,7 @@ from __future__ import annotations
 import random
 from collections.abc import Iterable
 from copy import deepcopy
+import math
 
 import torch
 from torch import nn
@@ -116,6 +117,13 @@ class ForecastTrainer:
         self.patience = patience
         self.min_delta = float(min_delta)
 
+        self.completed_epochs = 0
+        self.history: list[dict[str, float]] = []
+        self.best_loss = float("inf")
+        self.best_state: dict[str, torch.Tensor] | None = None
+        self.epochs_without_improvement = 0
+        self.stopped = False
+
         self.pressure_hpa = self._coordinate(pressure_hpa, "pressure_hpa")
         self.latitude_deg = self._coordinate(latitude_deg, "latitude_deg")
         self.longitude_deg = self._coordinate(longitude_deg, "longitude_deg")
@@ -216,23 +224,102 @@ class ForecastTrainer:
         """Run one validation epoch without calculating gradients."""
         return self._run_epoch(loader, training=False)
 
+    def training_state_dict(self) -> dict:
+        """Return the state needed to continue a training run."""
+        return {
+            "completed_epochs": self.completed_epochs,
+            "history": deepcopy(self.history),
+            "best_loss": self.best_loss,
+            "best_state": deepcopy(self.best_state),
+            "epochs_without_improvement": self.epochs_without_improvement,
+            "stopped": self.stopped,
+        }
+
+    def load_training_state_dict(self, state: dict) -> None:
+        """Restore the progress and early-stopping state of a training run."""
+        required = {
+            "completed_epochs",
+            "history",
+            "best_loss",
+            "best_state",
+            "epochs_without_improvement",
+            "stopped",
+        }
+
+        if not isinstance(state, dict) or set(state) != required:
+            raise ValueError("Training state has an invalid structure")
+
+        completed = state["completed_epochs"]
+        without_improvement = state["epochs_without_improvement"]
+
+        if (
+            not isinstance(completed, int)
+            or isinstance(completed, bool)
+            or completed < 0
+        ):
+            raise ValueError("completed_epochs must be a non-negative integer")
+
+        if (
+            not isinstance(without_improvement, int)
+            or isinstance(without_improvement, bool)
+            or without_improvement < 0
+        ):
+            raise ValueError(
+                "epochs_without_improvement must be a non-negative integer"
+            )
+
+        if not isinstance(state["history"], list):
+            raise ValueError("history must be a list")
+
+        if len(state["history"]) != completed:
+            raise ValueError("History length does not match completed_epochs")
+
+        if not isinstance(state["stopped"], bool):
+            raise ValueError("stopped must be a boolean")
+
+        best_loss = state["best_loss"]
+        if (
+            not isinstance(best_loss, (int, float))
+            or isinstance(best_loss, bool)
+            or not (math.isfinite(best_loss) or best_loss == float("inf"))
+        ):
+            raise ValueError(
+                "best_loss must be finite or positive infinity"
+            )
+
+        best_state = state["best_state"]
+        if best_state is not None and not isinstance(best_state, dict):
+            raise ValueError("best_state must be a state dictionary or None")
+
+        self.completed_epochs = completed
+        self.history = deepcopy(state["history"])
+        self.best_loss = float(best_loss)
+        self.best_state = deepcopy(best_state)
+        self.epochs_without_improvement = without_improvement
+        self.stopped = state["stopped"]
+
     def fit(
         self,
         train_loader: DataLoader,
         validation_loader: DataLoader,
         epochs: int,
     ) -> list[dict[str, float]]:
-        """Train for multiple epochs, with optional scheduling and early stopping."""
+        """Train until the total target epoch is reached.
 
+        After resuming from epoch 2, fit(..., epochs=5) runs epochs 3-5.
+        """
         if not isinstance(epochs, int) or isinstance(epochs, bool) or epochs <= 0:
             raise ValueError("epochs must be a positive integer")
 
-        history: list[dict[str, float]] = []
-        best_loss = float("inf")
-        best_state = None
-        epochs_without_improvement = 0
+        if epochs < self.completed_epochs:
+            raise ValueError(
+                "epochs cannot be smaller than the completed epoch count"
+            )
 
-        for epoch in range(1, epochs + 1):
+        if self.stopped:
+            return deepcopy(self.history)
+
+        for epoch in range(self.completed_epochs + 1, epochs + 1):
             train_metrics = self.train_epoch(train_loader)
             validation_metrics = self.validate_epoch(validation_loader)
 
@@ -260,24 +347,24 @@ class ForecastTrainer:
                 "learning_rate": learning_rate,
             }
 
-            history.append(record)
+            self.history.append(record)
+            self.completed_epochs = epoch
 
-            if validation_loss < best_loss - self.min_delta:
-                best_loss = validation_loss
-                epochs_without_improvement = 0
-
+            if validation_loss < self.best_loss - self.min_delta:
+                self.best_loss = validation_loss
+                self.epochs_without_improvement = 0
                 if self.patience is not None:
-                    best_state = deepcopy(self.model.state_dict())
+                    self.best_state = deepcopy(self.model.state_dict())
             else:
-                epochs_without_improvement += 1
+                self.epochs_without_improvement += 1
 
             if (
                 self.patience is not None
-                and epochs_without_improvement >= self.patience
+                and self.epochs_without_improvement >= self.patience
             ):
+                self.stopped = True
+                if self.best_state is not None:
+                    self.model.load_state_dict(self.best_state)
                 break
 
-        if best_state is not None:
-            self.model.load_state_dict(best_state)
-
-        return history
+        return deepcopy(self.history)

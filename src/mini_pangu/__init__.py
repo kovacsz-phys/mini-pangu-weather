@@ -40,3 +40,6 @@ __all__.append("MiniPanguEncoder3D")
 
 from .decoder_3d import PatchExpansionDecoder3D
 __all__.append("PatchExpansionDecoder3D")
+
+from .forecast_model_3d import MiniPanguForecastModel3D
+__all__.append("MiniPanguForecastModel3D")

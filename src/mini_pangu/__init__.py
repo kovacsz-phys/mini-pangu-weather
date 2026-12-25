@@ -49,3 +49,6 @@ __all__.append("AtmosphericNormalization")
 
 from .dataset import AtmosphericForecastDataset
 __all__.append("AtmosphericForecastDataset")
+
+from .loss import LatitudeWeightedMSELoss
+__all__.append("LatitudeWeightedMSELoss")

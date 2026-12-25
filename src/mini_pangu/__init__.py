@@ -95,3 +95,6 @@ __all__.extend([
     "CDSERA5DataSource",
     "plan_era5_requests",
 ])
+
+from .era5_loader import ERA5LoadedData, ERA5NetCDFLoader
+__all__.extend(["ERA5LoadedData", "ERA5NetCDFLoader"])

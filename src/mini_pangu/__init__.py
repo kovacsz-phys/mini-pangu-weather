@@ -110,3 +110,6 @@ __all__.append("ERA5StreamingForecastDataset")
 from .era5_training import run_streaming_experiment
 
 __all__.append("run_streaming_experiment")
+
+from .rollout import autoregressive_forecast
+__all__.append("autoregressive_forecast")

@@ -28,3 +28,6 @@ checkpoints/
 
 # Milestone backups
 *.m*-backup
+
+# Experiment logs and summaries
+experiments/

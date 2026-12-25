@@ -72,3 +72,9 @@ __all__.extend([
     "save_inference_checkpoint",
     "load_inference_checkpoint",
 ])
+
+from .config import ModelConfig, TrainingConfig, ExperimentConfig
+__all__.extend(["ModelConfig", "TrainingConfig", "ExperimentConfig"])
+
+from .experiment import ExperimentManager
+__all__.append("ExperimentManager")

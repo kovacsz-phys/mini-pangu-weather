@@ -98,3 +98,6 @@ __all__.extend([
 
 from .era5_loader import ERA5LoadedData, ERA5NetCDFLoader
 __all__.extend(["ERA5LoadedData", "ERA5NetCDFLoader"])
+
+from .era5_multi_loader import ERA5MultiFileLoader
+__all__.append("ERA5MultiFileLoader")

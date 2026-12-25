@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+
+# Model checkpoints and generated artifacts
+checkpoints/
+*.pt
+*.pth
+*.ckpt
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride

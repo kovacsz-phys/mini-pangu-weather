@@ -5,7 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Protocol
+from typing import Callable, Protocol
+import tempfile
+import time
 
 
 ERA5_DATASET = "reanalysis-era5-pressure-levels"
@@ -214,3 +216,153 @@ def plan_era5_requests(
         raise TypeError("config must be an ERA5RequestConfig")
 
     return list(config.daily_requests())
+
+def _is_valid_netcdf(path: Path) -> bool:
+    """Check that a file is non-empty and has a recognized NetCDF signature."""
+    try:
+        if not path.is_file() or path.stat().st_size < 8:
+            return False
+
+        with path.open("rb") as stream:
+            signature = stream.read(8)
+
+        # NetCDF classic formats: CDF-1, CDF-2 and CDF-5.
+        if signature[:3] == b"CDF" and signature[3] in (1, 2, 5):
+            return True
+
+        # NetCDF-4 files use the HDF5 container format.
+        return signature == b"\\x89HDF\\r\\n\\x1a\\n"
+    except OSError:
+        return False
+
+
+class CDSERA5DataSource:
+    """Retrieve individual ERA5 daily files through the CDS API.
+
+    The CDS client is imported lazily. A client can be injected for tests.
+
+    Downloads are first written to a temporary file in the destination
+    directory. Only a validated NetCDF file is atomically moved into place.
+    """
+
+    def __init__(
+        self,
+        client=None,
+        max_attempts: int = 3,
+        retry_delay_seconds: float = 5.0,
+        overwrite: bool = False,
+        sleeper: Callable[[float], None] = time.sleep,
+    ) -> None:
+        if (
+            not isinstance(max_attempts, int)
+            or isinstance(max_attempts, bool)
+            or max_attempts < 1
+        ):
+            raise ValueError("max_attempts must be a positive integer")
+
+        if (
+            not isinstance(retry_delay_seconds, (int, float))
+            or isinstance(retry_delay_seconds, bool)
+            or retry_delay_seconds < 0
+        ):
+            raise ValueError("retry_delay_seconds must be non-negative")
+
+        if not isinstance(overwrite, bool):
+            raise TypeError("overwrite must be a boolean")
+
+        if not callable(sleeper):
+            raise TypeError("sleeper must be callable")
+
+        self._client = client
+        self.max_attempts = max_attempts
+        self.retry_delay_seconds = float(retry_delay_seconds)
+        self.overwrite = overwrite
+        self._sleep = sleeper
+
+    def _get_client(self):
+        if self._client is None:
+            try:
+                import cdsapi
+            except ImportError as exc:
+                raise ImportError(
+                    'CDS retrieval requires cdsapi. Install it with '
+                    '"python -m pip install \'cdsapi>=0.7.7\'".'
+                ) from exc
+
+            self._client = cdsapi.Client()
+
+        return self._client
+
+    def retrieve(
+        self,
+        request: ERA5DailyRequest,
+        destination: Path,
+    ) -> Path:
+        """Retrieve and validate one daily NetCDF file.
+
+        Existing valid files are reused unless overwrite=True.
+        Failed attempts never replace an existing destination file.
+        """
+        if not isinstance(request, ERA5DailyRequest):
+            raise TypeError("request must be an ERA5DailyRequest")
+
+        destination = Path(destination).expanduser()
+
+        if destination.exists():
+            if _is_valid_netcdf(destination) and not self.overwrite:
+                return destination
+
+            if not self.overwrite:
+                raise ValueError(
+                    f"Destination exists but is not a valid NetCDF file: "
+                    f"{destination}"
+                )
+
+        destination.parent.mkdir(parents=True, exist_ok=True)
+
+        client = self._get_client()
+        last_error = None
+
+        for attempt in range(1, self.max_attempts + 1):
+            temporary_path = None
+
+            try:
+                descriptor, temporary_name = tempfile.mkstemp(
+                    prefix=f".{destination.stem}.",
+                    suffix=".nc",
+                    dir=destination.parent,
+                )
+                import os
+                os.close(descriptor)
+
+                temporary_path = Path(temporary_name)
+                temporary_path.unlink()
+
+                client.retrieve(
+                    ERA5_DATASET,
+                    request.to_cds_api_request(),
+                    str(temporary_path),
+                )
+
+                if not _is_valid_netcdf(temporary_path):
+                    raise ValueError(
+                        "CDS retrieval did not produce a valid NetCDF file"
+                    )
+
+                temporary_path.replace(destination)
+                return destination
+
+            except Exception as exc:
+                last_error = exc
+
+                if attempt < self.max_attempts:
+                    self._sleep(self.retry_delay_seconds)
+
+            finally:
+                if temporary_path is not None and temporary_path.exists():
+                    temporary_path.unlink()
+
+        raise RuntimeError(
+            f"ERA5 retrieval failed after {self.max_attempts} attempts "
+            f"for {request.request_date}"
+        ) from last_error

@@ -84,6 +84,7 @@ from .era5 import (
     ERA5RequestConfig,
     ERA5DailyRequest,
     ERA5DataSource,
+    CDSERA5DataSource,
     plan_era5_requests,
 )
 __all__.extend([
@@ -91,5 +92,6 @@ __all__.extend([
     "ERA5RequestConfig",
     "ERA5DailyRequest",
     "ERA5DataSource",
+    "CDSERA5DataSource",
     "plan_era5_requests",
 ])

@@ -31,3 +31,9 @@ __all__.append("shifted_window_reverse_3d")
 
 from .transformer_block_3d import TransformerBlock3D
 __all__.append("TransformerBlock3D")
+
+from .transformer_stage_3d import TransformerStage3D
+__all__.append("TransformerStage3D")
+
+from .encoder_3d import MiniPanguEncoder3D
+__all__.append("MiniPanguEncoder3D")

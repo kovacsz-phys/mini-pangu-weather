@@ -25,3 +25,6 @@ checkpoints/
 *.backup
 *.m34-backup
 *.m34-repair-backup
+
+# Milestone backups
+*.m*-backup

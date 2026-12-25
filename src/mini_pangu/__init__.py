@@ -113,3 +113,9 @@ __all__.append("run_streaming_experiment")
 
 from .rollout import autoregressive_forecast
 __all__.append("autoregressive_forecast")
+
+from .hierarchical_rollout import (
+    HierarchicalForecast,
+    hierarchical_forecast,
+)
+__all__.extend(["HierarchicalForecast", "hierarchical_forecast"])

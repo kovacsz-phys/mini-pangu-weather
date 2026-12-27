@@ -159,7 +159,11 @@ def load_requested_era5(
         expected_interval=None,
     ):
         if reference is None:
-            reference = daily
+            reference = (
+                daily.pressure_levels,
+                daily.latitude.copy(),
+                daily.longitude.copy(),
+            )
 
         for index, timestamp in enumerate(daily.timestamps):
             if timestamp in requested:
@@ -180,9 +184,9 @@ def load_requested_era5(
     return ERA5LoadedData(
         fields=torch.stack([selected[item] for item in timestamps]),
         timestamps=timestamps,
-        pressure_levels=reference.pressure_levels,
-        latitude=reference.latitude.copy(),
-        longitude=reference.longitude.copy(),
+        pressure_levels=reference[0],
+        latitude=reference[1],
+        longitude=reference[2],
     )
 
 

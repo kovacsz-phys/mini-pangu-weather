@@ -4,6 +4,7 @@ from datetime import date, datetime, timedelta
 import json
 from pathlib import Path
 import tempfile
+import weakref
 import unittest
 from unittest.mock import patch
 
@@ -200,6 +201,68 @@ class TestRequestedERA5Loading(unittest.TestCase):
             torch.full((1, 1, 2, 2), 1.0),
         )
         self.assertEqual(result.pressure_levels, (500,))
+
+    def test_load_requested_era5_does_not_retain_previous_daily_fields(self):
+        timestamps = (
+            datetime(2020, 1, 1),
+            datetime(2020, 1, 2),
+            datetime(2020, 1, 3),
+        )
+
+        def make_daily(timestamp, value):
+            return ERA5LoadedData(
+                fields=torch.full((1, 1, 1, 2, 2), value),
+                timestamps=(timestamp,),
+                pressure_levels=(500,),
+                latitude=np.array([-45.0, 45.0], dtype=np.float32),
+                longitude=np.array([0.0, 180.0], dtype=np.float32),
+            )
+
+        second = make_daily(timestamps[1], 2.0)
+        third = make_daily(timestamps[2], 3.0)
+
+        def daily_files():
+            first_daily = make_daily(timestamps[0], 1.0)
+            first_ref_local = weakref.ref(first_daily)
+            yield first_daily
+            del first_daily
+            yield second
+            self.assertIsNone(first_ref_local())
+            yield third
+
+        with tempfile.TemporaryDirectory() as directory:
+            paths = []
+            for index in range(3):
+                path = Path(directory) / f"day_{index}.nc"
+                path.touch()
+                paths.append((timestamps[index].date(), path))
+
+            with patch(
+                "mini_pangu.cli.ERA5MultiFileLoader"
+            ) as loader_class:
+                loader_class.return_value.iter_files.side_effect = (
+                    lambda *args, **kwargs: daily_files()
+                )
+
+                result = load_requested_era5(
+                    paths,
+                    (timestamps[1],),
+                )
+
+        self.assertEqual(result.timestamps, (timestamps[1],))
+        self.assertEqual(result.pressure_levels, (500,))
+        np.testing.assert_array_equal(
+            result.latitude,
+            np.array([-45.0, 45.0], dtype=np.float32),
+        )
+        np.testing.assert_array_equal(
+            result.longitude,
+            np.array([0.0, 180.0], dtype=np.float32),
+        )
+        torch.testing.assert_close(
+            result.fields,
+            torch.full((1, 1, 1, 2, 2), 2.0),
+        )
 
     def test_load_requested_era5_builds_expected_daily_requests(self):
         timestamps = (datetime(2020, 1, 1, 6),)

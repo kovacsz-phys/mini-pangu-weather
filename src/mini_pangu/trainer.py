@@ -128,6 +128,12 @@ class ForecastTrainer:
         self.latitude_deg = self._coordinate(latitude_deg, "latitude_deg")
         self.longitude_deg = self._coordinate(longitude_deg, "longitude_deg")
 
+        if not torch.all((-90.0 <= self.latitude_deg) & (self.latitude_deg <= 90.0)):
+            raise ValueError("latitude_deg values must be within [-90, 90]")
+
+        if not torch.all((0.0 <= self.longitude_deg) & (self.longitude_deg < 360.0)):
+            raise ValueError("longitude_deg values must be within [0, 360)")
+
     def _coordinate(self, values: torch.Tensor, name: str) -> torch.Tensor:
         values = torch.as_tensor(values, dtype=torch.float32)
 
@@ -138,6 +144,72 @@ class ForecastTrainer:
             raise ValueError(f"{name} must contain only finite values")
 
         return values.to(self.device)
+
+    def _validate_batch(
+        self,
+        inputs: torch.Tensor,
+        targets: torch.Tensor,
+    ) -> None:
+        if inputs.ndim != 5 or targets.ndim != 5:
+            raise ValueError("Batch tensors must have shape [B, C, Z, H, W]")
+
+        if inputs.shape != targets.shape:
+            raise ValueError("Input and target batch shapes must match")
+
+        if inputs.shape[0] == 0:
+            raise ValueError("Batch size must be non-zero")
+
+        if any(size == 0 for size in inputs.shape[1:]):
+            raise ValueError("Batch dimensions must be non-zero")
+
+        _, channels, levels, height, width = inputs.shape
+
+        if channels != self.normalization.num_channels:
+            raise ValueError(
+                f"Expected {self.normalization.num_channels} channels, "
+                f"received {channels}"
+            )
+
+        if levels != self.normalization.num_levels:
+            raise ValueError(
+                f"Expected {self.normalization.num_levels} pressure levels, "
+                f"received {levels}"
+            )
+
+        expected_dimensions = (
+            ("pressure", levels, self.pressure_hpa.numel()),
+            ("latitude", height, self.latitude_deg.numel()),
+            ("longitude", width, self.longitude_deg.numel()),
+        )
+        for name, actual, expected in expected_dimensions:
+            if actual != expected:
+                raise ValueError(
+                    f"Batch {name} dimension is {actual}; "
+                    f"coordinate vector contains {expected} values"
+                )
+
+        for name in ("in_channels", "out_channels"):
+            model_channels = getattr(self.model, name, None)
+            if model_channels is None:
+                continue
+            if isinstance(model_channels, bool) or not isinstance(model_channels, int):
+                raise TypeError(f"model.{name} must be a positive integer")
+            if model_channels <= 0:
+                raise ValueError(f"model.{name} must be a positive integer")
+
+        model_input_channels = getattr(self.model, "in_channels", None)
+        if model_input_channels is not None and channels != model_input_channels:
+            raise ValueError("Input channels do not match the model")
+
+        model_output_channels = getattr(self.model, "out_channels", None)
+        if model_output_channels is not None and targets.shape[1] != model_output_channels:
+            raise ValueError("Target channels do not match the model output")
+
+        for name, tensor in (("inputs", inputs), ("targets", targets)):
+            if not tensor.is_floating_point():
+                raise TypeError(f"Batch {name} must be floating-point")
+            if not torch.isfinite(tensor).all().item():
+                raise ValueError(f"Batch {name} contains non-finite values")
 
     def _run_epoch(
         self,
@@ -163,6 +235,8 @@ class ForecastTrainer:
                 targets, torch.Tensor
             ):
                 raise TypeError("Batch inputs and targets must be tensors")
+
+            self._validate_batch(inputs, targets)
 
             inputs = inputs.to(self.device)
             targets = targets.to(self.device)

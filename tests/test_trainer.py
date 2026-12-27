@@ -78,17 +78,18 @@ class TestForecastTrainer(unittest.TestCase):
         )
 
     def make_trainer(self, **kwargs):
-        return ForecastTrainer(
-            model=self.model,
-            optimizer=self.optimizer,
-            normalization=self.normalization,
-            loss_fn=self.loss_fn,
-            pressure_hpa=self.pressure,
-            latitude_deg=self.latitude,
-            longitude_deg=self.longitude,
-            device="cpu",
-            **kwargs,
-        )
+        arguments = {
+            "model": self.model,
+            "optimizer": self.optimizer,
+            "normalization": self.normalization,
+            "loss_fn": self.loss_fn,
+            "pressure_hpa": self.pressure,
+            "latitude_deg": self.latitude,
+            "longitude_deg": self.longitude,
+            "device": "cpu",
+        }
+        arguments.update(kwargs)
+        return ForecastTrainer(**arguments)
 
     def test_device_selection_returns_torch_device(self):
         self.assertIsInstance(select_device(), torch.device)
@@ -199,6 +200,82 @@ class TestForecastTrainer(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             trainer.train_epoch(loader)
+
+    def test_batch_rank_is_validated(self):
+        trainer = self.make_trainer()
+        batch = (torch.randn(2, 1, 2, 2), torch.randn(2, 1, 2, 2))
+        with self.assertRaisesRegex(ValueError, "shape"):
+            trainer.train_epoch([batch])
+
+    def test_input_and_target_shapes_must_match(self):
+        trainer = self.make_trainer()
+        batch = (torch.randn(2, 1, 1, 2, 2), torch.randn(2, 1, 1, 2, 3))
+        with self.assertRaisesRegex(ValueError, "shapes must match"):
+            trainer.train_epoch([batch])
+
+    def test_empty_batch_dimensions_are_rejected(self):
+        trainer = self.make_trainer()
+        batch = (torch.empty(0, 1, 1, 2, 2), torch.empty(0, 1, 1, 2, 2))
+        with self.assertRaisesRegex(ValueError, "non-zero"):
+            trainer.train_epoch([batch])
+
+    def test_zero_spatial_batch_dimension_is_rejected(self):
+        trainer = self.make_trainer()
+        inputs = torch.empty(2, 1, 1, 0, 2)
+        with self.assertRaisesRegex(ValueError, "Batch dimensions"):
+            trainer.train_epoch([(inputs, inputs.clone())])
+
+    def test_invalid_model_channel_metadata_is_rejected(self):
+        trainer = self.make_trainer()
+        for name, value, error in (
+            ("in_channels", 0, ValueError),
+            ("in_channels", True, TypeError),
+            ("in_channels", 1.5, TypeError),
+            ("out_channels", 0, ValueError),
+            ("out_channels", False, TypeError),
+            ("out_channels", 1.5, TypeError),
+        ):
+            with self.subTest(name=name, value=value):
+                setattr(trainer.model, name, value)
+                with self.assertRaises(error):
+                    trainer.train_epoch([(self.fields[:2], self.targets[:2])])
+                delattr(trainer.model, name)
+
+    def test_batch_grid_must_match_coordinates(self):
+        trainer = self.make_trainer()
+        cases = (
+            (torch.randn(2, 1, 1, 3, 2), "latitude"),
+            (torch.randn(2, 1, 1, 2, 3), "longitude"),
+            (torch.randn(2, 1, 2, 2, 2), "pressure"),
+        )
+        for inputs, dimension in cases:
+            with self.subTest(dimension=dimension):
+                with self.assertRaisesRegex(ValueError, dimension):
+                    trainer.train_epoch([(inputs, inputs.clone())])
+
+    def test_non_finite_batch_values_are_rejected(self):
+        trainer = self.make_trainer()
+        inputs = self.fields[:2].clone()
+        inputs[0, 0, 0, 0, 0] = float("nan")
+        with self.assertRaisesRegex(ValueError, "non-finite"):
+            trainer.train_epoch([(inputs, self.targets[:2])])
+
+        targets = self.targets[:2].clone()
+        targets[0, 0, 0, 0, 0] = float("inf")
+        with self.assertRaisesRegex(ValueError, "non-finite"):
+            trainer.train_epoch([(self.fields[:2], targets)])
+
+    def test_latitude_out_of_range_is_rejected(self):
+        for latitude in (torch.tensor([-91.0, 45.0]), torch.tensor([-45.0, 91.0])):
+            with self.subTest(latitude=latitude):
+                with self.assertRaisesRegex(ValueError, "latitude_deg"):
+                    self.make_trainer(latitude_deg=latitude)
+
+    def test_longitude_out_of_range_is_rejected(self):
+        for longitude in (torch.tensor([-1.0, 180.0]), torch.tensor([0.0, 360.0])):
+            with self.subTest(longitude=longitude):
+                with self.assertRaisesRegex(ValueError, "longitude_deg"):
+                    self.make_trainer(longitude_deg=longitude)
 
     def test_fit_returns_epoch_metrics(self):
         trainer = self.make_trainer()

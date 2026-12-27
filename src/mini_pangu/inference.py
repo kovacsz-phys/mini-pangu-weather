@@ -239,6 +239,12 @@ def _read_model_config(payload: object, horizon: int) -> ModelConfig:
     if not isinstance(payload, dict):
         raise ValueError("Inference checkpoint model_config must be an object")
 
+    expected_fields = set(ModelConfig.__dataclass_fields__)
+    if set(payload) != expected_fields:
+        raise ValueError(
+            "Inference checkpoint model configuration fields do not match"
+        )
+
     values = dict(payload)
 
     for name in ("patch_size", "window_size"):
@@ -291,7 +297,10 @@ def _read_inference_metadata(payload: object, horizon: int) -> dict:
     if set(inference) != expected:
         raise ValueError("Miniature Pangu inference metadata is invalid")
 
-    if inference["schema_version"] != INFERENCE_SCHEMA_VERSION:
+    if (
+        type(inference["schema_version"]) is not int
+        or inference["schema_version"] != INFERENCE_SCHEMA_VERSION
+    ):
         raise ValueError("Unsupported miniature Pangu inference schema")
 
     config = _read_model_config(inference["model_config"], horizon)
@@ -306,13 +315,17 @@ def _read_inference_metadata(payload: object, horizon: int) -> dict:
     ):
         raise ValueError("Checkpoint normalization_eps is invalid")
 
+    user_metadata = metadata.get("user_metadata", {})
+    if not isinstance(user_metadata, dict):
+        raise ValueError("Inference checkpoint user_metadata must be an object")
+
     return {
         "config": config,
         "eps": float(eps),
         "pressure": _coordinate(inference["pressure_hpa"], "pressure_hpa"),
         "latitude": _coordinate(inference["latitude_deg"], "latitude_deg"),
         "longitude": _coordinate(inference["longitude_deg"], "longitude_deg"),
-        "user_metadata": metadata.get("user_metadata", {}),
+        "user_metadata": user_metadata,
     }
 
 

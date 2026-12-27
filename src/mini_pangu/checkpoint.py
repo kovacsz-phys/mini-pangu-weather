@@ -394,12 +394,18 @@ def load_inference_checkpoint(
     if not isinstance(payload, dict):
         raise ValueError("Checkpoint must contain a dictionary")
 
-    if payload.get("version") != CHECKPOINT_VERSION:
+    if (
+        type(payload.get("version")) is not int
+        or payload["version"] != CHECKPOINT_VERSION
+    ):
         raise ValueError("Unsupported checkpoint version")
 
     required = {"version", "model", "normalization", "metadata"}
     if set(payload) != required:
         raise ValueError("Inference checkpoint has an invalid structure")
+
+    if not isinstance(payload["metadata"], dict):
+        raise ValueError("Inference checkpoint metadata is invalid")
 
     model.load_state_dict(payload["model"], strict=True)
     normalization.load_state_dict(payload["normalization"], strict=True)

@@ -502,6 +502,36 @@ class TestCheckpoint(unittest.TestCase):
 
         self.assertTrue(torch.equal(expected, actual))
 
+    def test_inference_loader_rejects_boolean_checkpoint_version(self):
+        model = StochasticForecastModel()
+        normalization = self.make_normalization()
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "invalid.pt"
+            save_inference_checkpoint(path, model, normalization)
+
+            payload = torch.load(path, weights_only=False)
+            payload["version"] = True
+            torch.save(payload, path)
+
+            with self.assertRaisesRegex(ValueError, "checkpoint version"):
+                load_inference_checkpoint(path, model, normalization)
+
+    def test_inference_loader_rejects_non_dictionary_metadata(self):
+        model = StochasticForecastModel()
+        normalization = self.make_normalization()
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "invalid.pt"
+            save_inference_checkpoint(path, model, normalization)
+
+            payload = torch.load(path, weights_only=False)
+            payload["metadata"] = []
+            torch.save(payload, path)
+
+            with self.assertRaisesRegex(ValueError, "metadata"):
+                load_inference_checkpoint(path, model, normalization)
+
     def test_unfitted_normalization_cannot_be_saved(self):
         trainer = self.make_trainer()
 

@@ -398,5 +398,44 @@ class TestInferenceCheckpoints(unittest.TestCase):
             self.assertFalse(path.exists())
 
 
+    def test_loader_rejects_boolean_inference_schema_version(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "invalid.pt"
+            self.export(path, self.model_6, self.norm_6, self.config_6)
+
+            payload = torch.load(path, weights_only=False)
+            payload["metadata"]["mini_pangu_inference"]["schema_version"] = True
+            torch.save(payload, path)
+
+            with self.assertRaisesRegex(ValueError, "schema"):
+                load_hierarchical_checkpoints({6: path})
+
+    def test_loader_rejects_unexpected_model_config_fields(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "invalid.pt"
+            self.export(path, self.model_6, self.norm_6, self.config_6)
+
+            payload = torch.load(path, weights_only=False)
+            payload["metadata"]["mini_pangu_inference"]["model_config"][
+                "unexpected"
+            ] = 1
+            torch.save(payload, path)
+
+            with self.assertRaisesRegex(ValueError, "configuration fields"):
+                load_hierarchical_checkpoints({6: path})
+
+    def test_loader_rejects_non_dictionary_user_metadata(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "invalid.pt"
+            self.export(path, self.model_6, self.norm_6, self.config_6)
+
+            payload = torch.load(path, weights_only=False)
+            payload["metadata"]["user_metadata"] = []
+            torch.save(payload, path)
+
+            with self.assertRaisesRegex(ValueError, "user_metadata"):
+                load_hierarchical_checkpoints({6: path})
+
+
 if __name__ == "__main__":
     unittest.main()

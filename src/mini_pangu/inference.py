@@ -41,6 +41,19 @@ def _coordinate(
     if not torch.isfinite(result).all().item():
         raise ValueError(f"{name} must contain only finite values")
 
+    if name == "pressure_hpa" and not torch.all(result > 0).item():
+        raise ValueError("pressure_hpa values must be strictly positive")
+
+    if name == "latitude_deg" and not torch.all(
+        (-90.0 <= result) & (result <= 90.0)
+    ).item():
+        raise ValueError("latitude_deg values must be within [-90, 90]")
+
+    if name == "longitude_deg" and not torch.all(
+        (0.0 <= result) & (result < 360.0)
+    ).item():
+        raise ValueError("longitude_deg values must be within [0, 360)")
+
     return result.detach().cpu().contiguous()
 
 
@@ -184,6 +197,13 @@ class InferenceBundle:
         if initial_state.ndim != 5:
             raise ValueError(
                 "initial_state must have shape [B, C, Z, H, W]"
+            )
+
+        expected_levels = self.pressure_hpa.numel()
+        if initial_state.shape[2] != expected_levels:
+            raise ValueError(
+                f"Initial state pressure levels {initial_state.shape[2]} "
+                f"do not match checkpoint pressure levels {expected_levels}"
             )
 
         expected_grid = (

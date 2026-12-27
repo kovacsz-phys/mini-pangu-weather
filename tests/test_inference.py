@@ -313,6 +313,60 @@ class TestInferenceCheckpoints(unittest.TestCase):
 
             self.assertFalse(path.exists())
 
+    def test_export_rejects_non_positive_pressure_coordinates(self):
+        for pressure in (
+            torch.tensor([0.0, 850.0]),
+            torch.tensor([-1.0, 850.0]),
+        ):
+            with self.subTest(pressure=pressure.tolist()):
+                with tempfile.TemporaryDirectory() as directory:
+                    path = Path(directory) / "invalid.pt"
+                    with self.assertRaisesRegex(ValueError, "strictly positive"):
+                        self.export(
+                            path, self.model_6, self.norm_6, self.config_6,
+                            pressure_hpa=pressure,
+                        )
+                    self.assertFalse(path.exists())
+
+    def test_export_rejects_out_of_range_latitude(self):
+        for latitude in (
+            torch.tensor([-90.1, 0.0, 60.0]),
+            torch.tensor([-60.0, 0.0, 90.1]),
+        ):
+            with self.subTest(latitude=latitude.tolist()):
+                with tempfile.TemporaryDirectory() as directory:
+                    path = Path(directory) / "invalid.pt"
+                    with self.assertRaisesRegex(ValueError, r"\[-90, 90\]"):
+                        self.export(
+                            path, self.model_6, self.norm_6, self.config_6,
+                            latitude_deg=latitude,
+                        )
+                    self.assertFalse(path.exists())
+
+    def test_export_rejects_out_of_range_longitude(self):
+        for longitude in (
+            torch.tensor([-0.1, 90.0, 180.0, 270.0]),
+            torch.tensor([0.0, 90.0, 180.0, 360.0]),
+        ):
+            with self.subTest(longitude=longitude.tolist()):
+                with tempfile.TemporaryDirectory() as directory:
+                    path = Path(directory) / "invalid.pt"
+                    with self.assertRaisesRegex(ValueError, r"\[0, 360\)"):
+                        self.export(
+                            path, self.model_6, self.norm_6, self.config_6,
+                            longitude_deg=longitude,
+                        )
+                    self.assertFalse(path.exists())
+
+    def test_forecast_rejects_pressure_level_count_mismatch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "model_6h.pt"
+            self.export(path, self.model_6, self.norm_6, self.config_6)
+            bundle = load_hierarchical_checkpoints({6: path})
+
+            with self.assertRaisesRegex(ValueError, "pressure levels"):
+                bundle.forecast(torch.randn(1, 2, 1, 3, 4), 6)
+
     def test_export_rejects_non_finite_coordinates(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "invalid.pt"

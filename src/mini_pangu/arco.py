@@ -322,6 +322,17 @@ class ARCOERA5DataSource:
         latitude = np.asarray(selected.latitude.values, dtype=np.float64)
         longitude = np.asarray(selected.longitude.values, dtype=np.float64)
 
+        normalized_longitude = np.mod(longitude, 360.0)
+
+        if len(set(latitude.tolist())) != latitude.size:
+            raise ValueError("ARCO latitude coordinates contain duplicates")
+
+        if len(set(normalized_longitude.tolist())) != longitude.size:
+            raise ValueError(
+                "ARCO longitude coordinates contain duplicates "
+                "after periodic wrapping"
+            )
+
         expected_latitude = np.arange(
             -90.0,
             90.0 + request.grid[0] * 0.5,
@@ -344,7 +355,7 @@ class ARCOERA5DataSource:
             )
 
         if not np.allclose(
-            np.sort(np.mod(longitude, 360.0)),
+            np.sort(normalized_longitude),
             expected_longitude,
             rtol=0,
             atol=1e-4,

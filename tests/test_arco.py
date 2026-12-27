@@ -532,6 +532,27 @@ class TestARCOERA5DataSource(unittest.TestCase):
             [],
         )
 
+    def test_duplicate_latitude_coordinates_are_rejected(self):
+        dataset = self.dataset.copy()
+        latitude = dataset.latitude.values.copy()
+        latitude[8] = latitude[0]
+        dataset = dataset.assign_coords(latitude=latitude)
+
+        with self.assertRaisesRegex(ValueError, "latitude coordinates contain duplicates"):
+            self.source._select_request(dataset, self.request, 8, 8)
+
+    def test_duplicate_periodic_longitude_coordinates_are_rejected(self):
+        dataset = self.dataset.copy()
+        longitude = dataset.longitude.values.copy()
+        longitude[8] = 360.0
+        dataset = dataset.assign_coords(longitude=longitude)
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "longitude coordinates contain duplicates after periodic wrapping",
+        ):
+            self.source._select_request(dataset, self.request, 8, 8)
+
     def test_missing_data_is_rejected(self):
         self.dataset["temperature"].values[0, 0, 0, 0] = np.nan
 

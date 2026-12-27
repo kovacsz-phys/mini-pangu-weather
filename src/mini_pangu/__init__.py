@@ -98,6 +98,8 @@ __all__.extend([
     "plan_era5_requests",
 ])
 
+from .arco import ARCO_ERA5_URL, ARCOERA5DataSource
+__all__.extend(["ARCO_ERA5_URL", "ARCOERA5DataSource"])
 from .era5_loader import ERA5LoadedData, ERA5NetCDFLoader
 __all__.extend(["ERA5LoadedData", "ERA5NetCDFLoader"])
 

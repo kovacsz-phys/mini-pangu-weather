@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Callable, Protocol
 import tempfile
@@ -57,6 +57,79 @@ def _validate_grid(value: tuple[float, float]) -> tuple[float, float]:
     return result
 
 
+def _validate_times(values: tuple[str, ...]) -> tuple[str, ...]:
+    """Validate unique ERA5 analysis times in HH:MM format."""
+    times = tuple(values)
+
+    if not times:
+        raise ValueError("At least one analysis time is required")
+
+    for item in times:
+        if not isinstance(item, str):
+            raise ValueError(f"Invalid analysis time: {item!r}")
+        try:
+            parsed = datetime.strptime(item, "%H:%M")
+        except ValueError as exc:
+            raise ValueError(f"Invalid analysis time: {item!r}") from exc
+
+        if len(item) != 5 or item[2] != ":" or parsed.minute != 0:
+            raise ValueError(f"Invalid analysis time: {item!r}")
+
+    if len(set(times)) != len(times):
+        raise ValueError("Analysis times must be unique")
+
+    return times
+
+
+def _validate_request_fields(
+    variables: tuple[str, ...] | list[str],
+    pressure_levels: tuple[int, ...] | list[int],
+    times: tuple[str, ...] | list[str],
+    grid: tuple[float, float] | list[float],
+    data_format: str,
+    download_format: str,
+) -> tuple[
+    tuple[str, ...],
+    tuple[int, ...],
+    tuple[str, ...],
+    tuple[float, float],
+]:
+    """Validate and normalize the shared fields of an ERA5 request."""
+    variables = tuple(variables)
+    if not variables:
+        raise ValueError("At least one ERA5 variable is required")
+    if any(not isinstance(item, str) for item in variables):
+        raise ValueError("ERA5 variables must be strings")
+    if len(set(variables)) != len(variables):
+        raise ValueError("ERA5 variables must be unique")
+    if any(item not in SUPPORTED_VARIABLES for item in variables):
+        raise ValueError("Unsupported ERA5 variable")
+
+    levels = tuple(pressure_levels)
+    if not levels:
+        raise ValueError("At least one pressure level is required")
+    if any(
+        not isinstance(item, int)
+        or isinstance(item, bool)
+        for item in levels
+    ):
+        raise ValueError("Pressure levels must be integers")
+    if len(set(levels)) != len(levels):
+        raise ValueError("Pressure levels must be unique")
+    if any(item not in SUPPORTED_PRESSURE_LEVELS for item in levels):
+        raise ValueError("Unsupported ERA5 pressure level")
+
+    times = _validate_times(times)
+    grid = _validate_grid(grid)
+
+    if data_format != "netcdf":
+        raise ValueError("Only NetCDF output is currently supported")
+    if download_format != "unarchived":
+        raise ValueError("Only unarchived downloads are currently supported")
+
+    return variables, levels, times, grid
+
+
 @dataclass(frozen=True)
 class ERA5RequestConfig:
     """Settings for a bounded global ERA5 pressure-level retrieval.
@@ -81,61 +154,19 @@ class ERA5RequestConfig:
         if self.start_date > self.end_date:
             raise ValueError("start_date must not be later than end_date")
 
-        variables = tuple(self.variables)
-        if not variables:
-            raise ValueError("At least one ERA5 variable is required")
-        if len(set(variables)) != len(variables):
-            raise ValueError("ERA5 variables must be unique")
-        if any(
-            not isinstance(item, str) or item not in SUPPORTED_VARIABLES
-            for item in variables
-        ):
-            raise ValueError("Unsupported ERA5 variable")
-
-        levels = tuple(self.pressure_levels)
-        if not levels:
-            raise ValueError("At least one pressure level is required")
-        if len(set(levels)) != len(levels):
-            raise ValueError("Pressure levels must be unique")
-        if any(
-            not isinstance(item, int)
-            or isinstance(item, bool)
-            or item not in SUPPORTED_PRESSURE_LEVELS
-            for item in levels
-        ):
-            raise ValueError("Unsupported ERA5 pressure level")
-
-        times = tuple(self.times)
-        if not times:
-            raise ValueError("At least one analysis time is required")
-        if len(set(times)) != len(times):
-            raise ValueError("Analysis times must be unique")
-
-        for item in times:
-            if (
-                not isinstance(item, str)
-                or len(item) != 5
-                or item[2] != ":"
-                or not item[:2].isdigit()
-                or not item[3:].isdigit()
-            ):
-                raise ValueError(f"Invalid analysis time: {item!r}")
-
-            hour = int(item[:2])
-            minute = int(item[3:])
-            if hour > 23 or minute != 0:
-                raise ValueError(f"Invalid analysis time: {item!r}")
-
-        if self.data_format != "netcdf":
-            raise ValueError("Only NetCDF output is currently supported")
-
-        if self.download_format != "unarchived":
-            raise ValueError("Only unarchived downloads are currently supported")
+        variables, levels, times, grid = _validate_request_fields(
+            self.variables,
+            self.pressure_levels,
+            self.times,
+            self.grid,
+            self.data_format,
+            self.download_format,
+        )
 
         object.__setattr__(self, "variables", variables)
         object.__setattr__(self, "pressure_levels", levels)
         object.__setattr__(self, "times", times)
-        object.__setattr__(self, "grid", _validate_grid(self.grid))
+        object.__setattr__(self, "grid", grid)
 
     @property
     def number_of_days(self) -> int:
@@ -173,6 +204,23 @@ class ERA5DailyRequest:
     grid: tuple[float, float]
     data_format: str = "netcdf"
     download_format: str = "unarchived"
+
+    def __post_init__(self) -> None:
+        _validate_date(self.request_date, "request_date")
+
+        variables, levels, times, grid = _validate_request_fields(
+            self.variables,
+            self.pressure_levels,
+            self.times,
+            self.grid,
+            self.data_format,
+            self.download_format,
+        )
+
+        object.__setattr__(self, "variables", variables)
+        object.__setattr__(self, "pressure_levels", levels)
+        object.__setattr__(self, "times", times)
+        object.__setattr__(self, "grid", grid)
 
     @property
     def filename(self) -> str:
@@ -217,6 +265,30 @@ def plan_era5_requests(
 
     return list(config.daily_requests())
 
+
+def _validate_cached_era5_file(
+    path: Path,
+    request: ERA5DailyRequest,
+) -> None:
+    """Raise ValueError unless an existing NetCDF file matches the request."""
+    if not _is_valid_netcdf(path):
+        raise ValueError(
+            f"Destination is not a valid NetCDF file: {path}"
+        )
+
+    # Import lazily to avoid coupling the retrieval API to the loader at
+    # module-import time.
+    from .era5_loader import ERA5NetCDFLoader
+
+    try:
+        ERA5NetCDFLoader().validate_file(path, request)
+    except Exception as exc:
+        raise ValueError(
+            f"Existing NetCDF file is incompatible with the ERA5 request: "
+            f"{path}"
+        ) from exc
+
+
 def _is_valid_netcdf(path: Path) -> bool:
     """Check that a file is non-empty and has a recognized NetCDF signature."""
     try:
@@ -231,7 +303,7 @@ def _is_valid_netcdf(path: Path) -> bool:
             return True
 
         # NetCDF-4 files use the HDF5 container format.
-        return signature == b"\\x89HDF\\r\\n\\x1a\\n"
+        return signature == b"\x89HDF\r\n\x1a\n"
     except OSError:
         return False
 
@@ -308,15 +380,9 @@ class CDSERA5DataSource:
 
         destination = Path(destination).expanduser()
 
-        if destination.exists():
-            if _is_valid_netcdf(destination) and not self.overwrite:
-                return destination
-
-            if not self.overwrite:
-                raise ValueError(
-                    f"Destination exists but is not a valid NetCDF file: "
-                    f"{destination}"
-                )
+        if destination.exists() and not self.overwrite:
+            _validate_cached_era5_file(destination, request)
+            return destination
 
         destination.parent.mkdir(parents=True, exist_ok=True)
 

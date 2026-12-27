@@ -23,8 +23,23 @@ class FakeVariable:
         self.dimensions = tuple(dimensions)
         self.units = units
 
+    @property
+    def shape(self):
+        return self.data.shape
+
     def __getitem__(self, key):
         return self.data[key]
+
+
+class MetadataOnlyVariable(FakeVariable):
+    """Expose variable metadata but fail if atmospheric values are read."""
+
+    @property
+    def shape(self):
+        return self.data.shape
+
+    def __getitem__(self, key):
+        raise AssertionError("Atmospheric data must not be read")
 
 
 class FakeDataset:
@@ -118,6 +133,98 @@ class TestERA5NetCDFLoader(unittest.TestCase):
         return ERA5NetCDFLoader(
             dataset_opener=lambda _: dataset
         )
+
+    def test_validate_file_rejects_mismatched_coordinate_dimensions(self):
+        coordinate_names = {
+            "valid_time": "time",
+            "pressure_level": "level",
+            "latitude": "latitude",
+            "longitude": "longitude",
+        }
+
+        for variable_name, logical_name in coordinate_names.items():
+            with self.subTest(coordinate=variable_name):
+                variables = dict(self.base)
+                original = variables[variable_name]
+                variables[variable_name] = FakeVariable(
+                    original.data,
+                    ("unrelated_dimension",),
+                    original.units,
+                )
+
+                with self.assertRaisesRegex(ValueError, "coordinate"):
+                    self.make_loader(variables).validate_file(
+                        self.path,
+                        self.request,
+                    )
+
+    def test_validate_file_rejects_mismatched_expver_dimension(self):
+        variables = dict(self.base)
+        original = variables["t"]
+        variables["t"] = MetadataOnlyVariable(
+            original.data[..., np.newaxis],
+            original.dimensions + ("expver",),
+            original.units,
+        )
+        variables["expver"] = FakeVariable(
+            np.array([1]),
+            ("unrelated_dimension",),
+        )
+
+        with self.assertRaisesRegex(ValueError, "expver coordinate"):
+            self.make_loader(variables).validate_file(
+                self.path,
+                self.request,
+            )
+
+    def test_validate_file_rejects_multidimensional_coordinate(self):
+        variables = dict(self.base)
+        original = variables["latitude"]
+        variables["latitude"] = FakeVariable(
+            np.stack((original.data, original.data), axis=1),
+            ("latitude", "extra_dimension"),
+            original.units,
+        )
+
+        with self.assertRaisesRegex(ValueError, "coordinate"):
+            self.make_loader(variables).validate_file(
+                self.path,
+                self.request,
+            )
+
+    def test_validate_file_does_not_read_atmospheric_data(self):
+        variables = dict(self.base)
+
+        for name in ("t", "z", "u", "v"):
+            variable = variables[name]
+            variables[name] = MetadataOnlyVariable(
+                variable.data,
+                variable.dimensions,
+                variable.units,
+            )
+
+        self.make_loader(variables).validate_file(
+            self.path,
+            self.request,
+        )
+
+    def test_validate_file_rejects_incompatible_variable_shape(self):
+        variables = dict(self.base)
+        variables["t"] = MetadataOnlyVariable(
+            np.empty((4, 3, 91, 179), dtype=np.float32),
+            (
+                "valid_time",
+                "pressure_level",
+                "latitude",
+                "longitude",
+            ),
+        )
+
+        with self.assertRaisesRegex(ValueError, "shape"):
+            self.make_loader(variables).validate_file(
+                self.path,
+                self.request,
+            )
 
     def test_loads_expected_tensor_shape(self):
         result = self.make_loader().load_file(self.path, self.request)
@@ -237,6 +344,25 @@ class TestERA5NetCDFLoader(unittest.TestCase):
                 self.path,
                 self.request,
             )
+
+    def test_daily_request_rejects_invalid_or_duplicate_times(self):
+        for times in (
+            ("00:00", "00:00"),
+            ("24:00",),
+            ("00:60",),
+            ("00:30",),
+            ("0:00",),
+            ("invalid",),
+        ):
+            with self.subTest(times=times):
+                with self.assertRaises(ValueError):
+                    ERA5DailyRequest(
+                        request_date=self.request.request_date,
+                        variables=self.request.variables,
+                        pressure_levels=self.request.pressure_levels,
+                        times=times,
+                        grid=self.request.grid,
+                    )
 
     def test_rejects_wrong_global_grid(self):
         variables = dict(self.base)

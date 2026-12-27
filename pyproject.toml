@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mini-pangu-weather"
+version = "0.1.0"
+description = "A miniature Pangu-Weather-inspired atmospheric forecasting project"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "numpy>=2.0",
+    "torch>=2.0",
+    "netCDF4>=1.7",
+]
+
+[project.optional-dependencies]
+cds = [
+    "cdsapi>=0.7",
+]
+arco = [
+    "xarray>=2024.10.0",
+    "zarr>=3",
+    "gcsfs>=2024.1",
+]
+dev = [
+    "pytest>=8",
+    "xarray>=2024.1",
+]
+
+[project.scripts]
+mini-pangu = "mini_pangu.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

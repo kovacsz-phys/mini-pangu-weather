@@ -31,3 +31,6 @@ checkpoints/
 
 # Experiment logs and summaries
 experiments/
+
+# Progress backups
+*.progress-backup

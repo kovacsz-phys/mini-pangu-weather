@@ -5,6 +5,9 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import numpy as np
+import xarray as xr
+
 from mini_pangu.era5 import (
     CDSERA5DataSource,
     ERA5DailyRequest,
@@ -60,6 +63,40 @@ class TestCDSERA5DataSource(unittest.TestCase):
             **kwargs,
         )
 
+    def write_valid_cache(self, request=None):
+        request = request or self.request
+        latitude = np.arange(-90.0, 90.1, request.grid[0])
+        longitude = np.arange(0.0, 360.0, request.grid[1])
+        times = np.asarray(
+            [
+                f"{request.request_date.isoformat()}T{time}"
+                for time in request.times
+            ],
+            dtype="datetime64[ns]",
+        )
+        shape = (
+            len(times),
+            len(request.pressure_levels),
+            len(latitude),
+            len(longitude),
+        )
+        dataset = xr.Dataset(
+            {
+                variable: (
+                    ("time", "level", "latitude", "longitude"),
+                    np.ones(shape, dtype=np.float32),
+                )
+                for variable in request.variables
+            },
+            coords={
+                "time": times,
+                "level": list(request.pressure_levels),
+                "latitude": latitude,
+                "longitude": longitude,
+            },
+        )
+        dataset.to_netcdf(self.destination, engine="netcdf4")
+
     def test_successful_retrieval(self):
         client = FakeCDSClient()
         source = self.make_source(client)
@@ -89,8 +126,8 @@ class TestCDSERA5DataSource(unittest.TestCase):
             self.request.to_cds_api_request(),
         )
 
-    def test_existing_valid_file_is_reused(self):
-        self.destination.write_bytes(NETCDF_SIGNATURE + b"existing")
+    def test_existing_request_compatible_file_is_reused(self):
+        self.write_valid_cache()
         client = FakeCDSClient()
 
         result = self.make_source(client).retrieve(
@@ -100,13 +137,40 @@ class TestCDSERA5DataSource(unittest.TestCase):
 
         self.assertEqual(result, self.destination)
         self.assertEqual(len(client.calls), 0)
-        self.assertIn(b"existing", self.destination.read_bytes())
+
+    def test_existing_file_for_different_date_is_rejected(self):
+        self.write_valid_cache()
+        client = FakeCDSClient()
+        request = ERA5DailyRequest(
+            request_date=date(2020, 1, 2),
+            variables=self.request.variables,
+            pressure_levels=self.request.pressure_levels,
+            times=self.request.times,
+            grid=self.request.grid,
+        )
+
+        with self.assertRaisesRegex(ValueError, "incompatible"):
+            self.make_source(client).retrieve(request, self.destination)
+
+        self.assertEqual(len(client.calls), 0)
 
     def test_existing_invalid_file_is_rejected(self):
         self.destination.write_bytes(b"invalid")
         client = FakeCDSClient()
 
         with self.assertRaises(ValueError):
+            self.make_source(client).retrieve(
+                self.request,
+                self.destination,
+            )
+
+        self.assertEqual(len(client.calls), 0)
+
+    def test_existing_signature_only_file_is_rejected(self):
+        self.destination.write_bytes(NETCDF_SIGNATURE + b"existing")
+        client = FakeCDSClient()
+
+        with self.assertRaisesRegex(ValueError, "incompatible"):
             self.make_source(client).retrieve(
                 self.request,
                 self.destination,

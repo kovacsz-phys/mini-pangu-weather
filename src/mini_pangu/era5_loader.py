@@ -261,6 +261,18 @@ class ERA5NetCDFLoader:
         return dimensions, result
 
     @staticmethod
+    def _validate_coordinate_dimensions(variable, logical_name):
+        dimensions = tuple(variable.dimensions)
+        accepted_names = _DIMENSION_ALIASES[logical_name]
+
+        if len(dimensions) != 1 or dimensions[0] not in accepted_names:
+            raise ValueError(
+                f"{logical_name} coordinate must have exactly one "
+                f"matching dimension from {accepted_names}; "
+                f"found {dimensions}"
+            )
+
+    @staticmethod
     def _merge_expver(raw, expver_values):
         """Prefer expver 1 and fill its missing cells from expver 5."""
         values = np.asarray(expver_values).reshape(-1)
@@ -299,6 +311,187 @@ class ERA5NetCDFLoader:
         )
 
         return np.asarray(merged, dtype=np.float32)
+
+    def validate_file(
+        self,
+        path: str | Path,
+        request: ERA5DailyRequest,
+    ) -> None:
+        """Validate request compatibility without loading atmospheric data."""
+        if not isinstance(request, ERA5DailyRequest):
+            raise TypeError("request must be an ERA5DailyRequest")
+
+        path = Path(path).expanduser()
+        if not path.is_file():
+            raise FileNotFoundError(path)
+
+        with self._open(path) as dataset:
+            coordinates = {}
+
+            for coordinate, aliases in _COORDINATE_ALIASES.items():
+                variable = self._find_variable(
+                    dataset,
+                    aliases,
+                    f"{coordinate} coordinate",
+                )
+                self._validate_coordinate_dimensions(variable, coordinate)
+                if coordinate == "time":
+                    coordinates[coordinate] = self._decode_timestamps(
+                        variable
+                    )
+                else:
+                    values = np.asarray(
+                        variable[:],
+                        dtype=np.float64,
+                    ).reshape(-1)
+                    if not np.isfinite(values).all():
+                        raise ValueError(
+                            f"{coordinate} coordinate contains non-finite values"
+                        )
+                    coordinates[coordinate] = values
+
+            timestamps = coordinates["time"]
+            levels = coordinates["level"]
+            latitude = coordinates["latitude"]
+            longitude = coordinates["longitude"]
+
+            for name, values in (
+                ("time", timestamps),
+                ("pressure level", levels),
+                ("latitude", latitude),
+                ("longitude", longitude),
+            ):
+                if len(values) == 0:
+                    raise ValueError(f"{name} coordinate is empty")
+
+            if any(not isinstance(value, datetime) for value in timestamps):
+                raise ValueError("Invalid timestamp coordinate")
+
+            if any(
+                value.tzinfo is not None and value.utcoffset() is not None
+                for value in timestamps
+            ):
+                raise ValueError("ERA5 timestamps must be naive UTC datetimes")
+
+            expected_timestamps = tuple(
+                datetime.combine(
+                    request.request_date,
+                    datetime.strptime(item, "%H:%M").time(),
+                )
+                for item in request.times
+            )
+            if set(timestamps) != set(expected_timestamps):
+                raise ValueError(
+                    "File timestamps do not match the daily request: "
+                    f"expected {expected_timestamps}, received {timestamps}"
+                )
+            if len(set(timestamps)) != len(timestamps):
+                raise ValueError("Duplicate timestamps in NetCDF file")
+
+            if len(set(levels.tolist())) != len(levels):
+                raise ValueError("Duplicate pressure levels")
+            for expected_level in request.pressure_levels:
+                matches = np.flatnonzero(
+                    np.isclose(levels, expected_level, atol=1e-6, rtol=0)
+                )
+                if len(matches) != 1:
+                    raise ValueError(
+                        f"Requested pressure level {expected_level} hPa "
+                        "is missing or ambiguous"
+                    )
+
+            if len(set(latitude.tolist())) != len(latitude):
+                raise ValueError("Duplicate latitude coordinates")
+
+            normalized_longitude = np.mod(longitude, 360.0)
+            if len(set(normalized_longitude.tolist())) != len(longitude):
+                raise ValueError(
+                    "Duplicate longitude coordinates after periodic wrapping"
+                )
+
+            self._validate_grid(
+                np.sort(latitude),
+                np.sort(normalized_longitude),
+                request,
+            )
+
+            expected_sizes = {
+                "time": len(timestamps),
+                "level": len(levels),
+                "latitude": len(latitude),
+                "longitude": len(longitude),
+            }
+            expver_coordinate = None
+
+            for channel in request.variables:
+                aliases = _VARIABLE_ALIASES.get(channel)
+                if aliases is None:
+                    raise ValueError(
+                        f"No NetCDF variable mapping for {channel!r}"
+                    )
+
+                variable = self._find_variable(
+                    dataset,
+                    aliases,
+                    f"atmospheric variable {channel!r}",
+                )
+                dimensions, indices = self._dimension_indices(
+                    variable,
+                    channel,
+                )
+
+                for logical_name, index in indices.items():
+                    if logical_name == "expver":
+                        continue
+                    if variable.shape[index] != expected_sizes[logical_name]:
+                        raise ValueError(
+                            f"Variable {channel!r} shape {variable.shape} "
+                            f"does not match its {logical_name} coordinate"
+                        )
+
+                if "expver" in indices:
+                    expver_variable = self._find_variable(
+                        dataset,
+                        _DIMENSION_ALIASES["expver"],
+                        "expver coordinate",
+                    )
+                    self._validate_coordinate_dimensions(
+                        expver_variable,
+                        "expver",
+                    )
+                    current_expver = np.asarray(
+                        expver_variable[:]
+                    ).reshape(-1)
+
+                    if len(current_expver) != variable.shape[indices["expver"]]:
+                        raise ValueError(
+                            f"Variable {channel!r} expver dimension size "
+                            "does not match its coordinate"
+                        )
+                    if (
+                        len(current_expver) == 0
+                        or len(set(current_expver.tolist())) != len(current_expver)
+                        or any(value not in (1, 5) for value in current_expver)
+                        or (
+                            len(current_expver) == 2
+                            and set(current_expver.tolist()) != {1, 5}
+                        )
+                        or len(current_expver) > 2
+                    ):
+                        raise ValueError(
+                            f"Invalid expver coordinate: {current_expver.tolist()}"
+                        )
+
+                    if expver_coordinate is None:
+                        expver_coordinate = current_expver
+                    elif not np.array_equal(
+                        expver_coordinate,
+                        current_expver,
+                    ):
+                        raise ValueError(
+                            "Atmospheric variables have inconsistent "
+                            "expver coordinates"
+                        )
 
     def load_file(
         self,
@@ -362,8 +555,10 @@ class ERA5NetCDFLoader:
                 raise ValueError("ERA5 timestamps must be naive UTC datetimes")
 
             expected_timestamps = tuple(
-                datetime.combine(request.request_date, datetime.min.time())
-                + timedelta(hours=int(item[:2]))
+                datetime.combine(
+                    request.request_date,
+                    datetime.strptime(item, "%H:%M").time(),
+                )
                 for item in request.times
             )
 

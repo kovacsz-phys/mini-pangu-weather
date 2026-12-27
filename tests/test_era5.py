@@ -174,6 +174,86 @@ class TestERA5DailyRequest(unittest.TestCase):
             grid=(2.0, 2.0),
         )
 
+    def make_request(self, **overrides):
+        values = {
+            "request_date": date(2020, 2, 3),
+            "variables": DEFAULT_VARIABLES,
+            "pressure_levels": DEFAULT_PRESSURE_LEVELS,
+            "times": DEFAULT_TIMES,
+            "grid": (2.0, 2.0),
+        }
+        values.update(overrides)
+        return ERA5DailyRequest(**values)
+
+    def test_rejects_empty_variables(self):
+        with self.assertRaises(ValueError):
+            self.make_request(variables=())
+
+    def test_rejects_non_string_variables(self):
+        with self.assertRaises(ValueError):
+            self.make_request(variables=("t", 123))
+
+    def test_rejects_unsupported_variable(self):
+        with self.assertRaises(ValueError):
+            self.make_request(variables=("unknown_variable",))
+
+    def test_rejects_duplicate_variables(self):
+        with self.assertRaises(ValueError):
+            self.make_request(variables=("t", "t"))
+
+    def test_rejects_empty_pressure_levels(self):
+        with self.assertRaises(ValueError):
+            self.make_request(pressure_levels=())
+
+    def test_rejects_non_integer_pressure_levels(self):
+        with self.assertRaises(ValueError):
+            self.make_request(pressure_levels=(500.0,))
+
+    def test_rejects_boolean_pressure_levels(self):
+        with self.assertRaises(ValueError):
+            self.make_request(pressure_levels=(True,))
+
+    def test_rejects_unsupported_pressure_level(self):
+        with self.assertRaises(ValueError):
+            self.make_request(pressure_levels=(1234,))
+
+    def test_rejects_duplicate_pressure_levels(self):
+        with self.assertRaises(ValueError):
+            self.make_request(pressure_levels=(500, 500))
+
+    def test_rejects_invalid_grid(self):
+        with self.assertRaises(ValueError):
+            self.make_request(grid=(0, 2))
+
+    def test_rejects_non_numeric_grid_spacing(self):
+        with self.assertRaises(ValueError):
+            self.make_request(grid=("north", 2))
+
+    def test_rejects_datetime_as_request_date(self):
+        with self.assertRaises(TypeError):
+            self.make_request(request_date=datetime(2020, 2, 3))
+
+    def test_rejects_unsupported_data_format(self):
+        with self.assertRaises(ValueError):
+            self.make_request(data_format="grib")
+
+    def test_rejects_unsupported_download_format(self):
+        with self.assertRaises(ValueError):
+            self.make_request(download_format="zip")
+
+    def test_normalizes_request_fields_to_tuples(self):
+        request = self.make_request(
+            variables=list(DEFAULT_VARIABLES),
+            pressure_levels=list(DEFAULT_PRESSURE_LEVELS),
+            times=list(DEFAULT_TIMES),
+            grid=[2.0, 2.0],
+        )
+
+        self.assertIsInstance(request.variables, tuple)
+        self.assertIsInstance(request.pressure_levels, tuple)
+        self.assertIsInstance(request.times, tuple)
+        self.assertIsInstance(request.grid, tuple)
+
     def test_filename(self):
         self.assertEqual(
             self.request.filename,

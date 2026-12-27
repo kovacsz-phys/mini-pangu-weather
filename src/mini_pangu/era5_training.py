@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import math
 import time
-from datetime import timedelta
+from datetime import datetime, time as datetime_time, timedelta
 from pathlib import Path
 from typing import Sequence
 
@@ -49,6 +49,23 @@ def _validate_request_schemas(train_requests, validation_requests) -> None:
                     f"training and validation ERA5 requests must use "
                     f"consistent {attribute}"
                 )
+
+
+def _validate_forecast_schedule(requests, horizon, split_name: str) -> None:
+    timestamps = {
+        datetime.combine(
+            request.request_date,
+            datetime_time.fromisoformat(request_time),
+        )
+        for request in requests
+        for request_time in request.times
+    }
+
+    if not any(timestamp + horizon in timestamps for timestamp in timestamps):
+        raise ValueError(
+            f"{split_name} split contains no forecast pairs "
+            "for the configured horizon"
+        )
 
 
 def _validate_coordinate_vector(name: str, values) -> torch.Tensor:
@@ -153,6 +170,9 @@ def run_streaming_experiment(
     if not torch.all((latitude >= -90.0) & (latitude <= 90.0)):
         raise ValueError("latitude_deg values must be between -90 and 90")
 
+    if not torch.all((longitude >= 0.0) & (longitude < 360.0)):
+        raise ValueError("longitude_deg values must be within [0, 360)")
+
     if multi_file_loader is None:
         multi_file_loader = ERA5MultiFileLoader()
 
@@ -165,6 +185,27 @@ def run_streaming_experiment(
         raise TypeError("multi_file_loader must provide fit_normalization")
 
     horizon = timedelta(hours=config.model.forecast_horizon_hours)
+    _validate_forecast_schedule(train_requests, horizon, "training")
+    _validate_forecast_schedule(
+        validation_requests,
+        horizon,
+        "validation",
+    )
+
+    train_dataset = ERA5StreamingForecastDataset(
+        train_paths,
+        train_requests,
+        multi_file_loader=multi_file_loader,
+        forecast_horizon=horizon,
+        expected_interval=expected_interval,
+    )
+    validation_dataset = ERA5StreamingForecastDataset(
+        validation_paths,
+        validation_requests,
+        multi_file_loader=multi_file_loader,
+        forecast_horizon=horizon,
+        expected_interval=expected_interval,
+    )
 
     run_metadata = {
         "training_dates": sorted(date.isoformat() for date in train_dates),
@@ -235,22 +276,6 @@ def run_streaming_experiment(
         }
         if checkpoint_metadata != expected_checkpoint_metadata:
             raise ValueError("Checkpoint metadata does not match the experiment")
-
-    # Construct both datasets before fitting or creating an experiment.
-    train_dataset = ERA5StreamingForecastDataset(
-        train_paths,
-        train_requests,
-        multi_file_loader=multi_file_loader,
-        forecast_horizon=horizon,
-        expected_interval=expected_interval,
-    )
-    validation_dataset = ERA5StreamingForecastDataset(
-        validation_paths,
-        validation_requests,
-        multi_file_loader=multi_file_loader,
-        forecast_horizon=horizon,
-        expected_interval=expected_interval,
-    )
 
     # Fresh runs fit on training files; resumed runs use checkpoint statistics.
     if not isinstance(normalization, AtmosphericNormalization):

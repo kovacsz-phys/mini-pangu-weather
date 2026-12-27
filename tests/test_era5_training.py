@@ -270,5 +270,66 @@ class TestRunStreamingExperiment(unittest.TestCase):
         self.assertEqual(sum(loader.calls.values()), 0)
 
 
+    def test_longitude_coordinates_out_of_range_are_rejected_before_reading(self):
+        train = self.make_requests(1, 2)
+        validation = self.make_requests(3, 1)
+
+        for longitude in (-0.1, 360.0):
+            with self.subTest(longitude=longitude):
+                loader = FakeDailyLoader()
+                with tempfile.TemporaryDirectory() as root:
+                    args = self.make_arguments(root, loader, train, validation)
+                    args["longitude_deg"] = [0.0, longitude]
+                    with self.assertRaisesRegex(ValueError, "longitude_deg"):
+                        run_streaming_experiment(**args)
+                self.assertEqual(sum(loader.calls.values()), 0)
+
+    def test_training_schedule_without_forecast_pairs_is_rejected_early(self):
+        from dataclasses import replace
+
+        train = self.make_requests(1, 1)
+        validation = self.make_requests(2, 2)
+        loader = FakeDailyLoader()
+
+        with tempfile.TemporaryDirectory() as root:
+            args = self.make_arguments(root, loader, train, validation)
+            args["config"] = replace(
+                args["config"],
+                model=replace(
+                    args["config"].model,
+                    forecast_horizon_hours=24,
+                ),
+            )
+            with self.assertRaisesRegex(
+                ValueError, "training split contains no forecast pairs"
+            ):
+                run_streaming_experiment(**args)
+
+        self.assertEqual(sum(loader.calls.values()), 0)
+
+    def test_validation_schedule_without_forecast_pairs_is_rejected_early(self):
+        from dataclasses import replace
+
+        train = self.make_requests(1, 2)
+        validation = self.make_requests(3, 1)
+        loader = FakeDailyLoader()
+
+        with tempfile.TemporaryDirectory() as root:
+            args = self.make_arguments(root, loader, train, validation)
+            args["config"] = replace(
+                args["config"],
+                model=replace(
+                    args["config"].model,
+                    forecast_horizon_hours=24,
+                ),
+            )
+            with self.assertRaisesRegex(
+                ValueError, "validation split contains no forecast pairs"
+            ):
+                run_streaming_experiment(**args)
+
+        self.assertEqual(sum(loader.calls.values()), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -265,6 +265,7 @@ class ERA5MultiFileLoader:
 
             previous_timestamp = daily.timestamps[-1]
             yield daily
+            del daily
 
     def load_files(
         self,
@@ -338,6 +339,7 @@ class ERA5MultiFileLoader:
             expected_interval=expected_interval,
         ):
             normalizer.update(daily.fields)
+            del daily
 
         normalizer.finalize()
         return normalizer

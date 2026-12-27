@@ -48,22 +48,32 @@ class TransformerBlock3D(nn.Module):
     ) -> None:
         super().__init__()
 
-        if embedding_dim <= 0:
-            raise ValueError("embedding_dim must be positive")
+        if not isinstance(embedding_dim, int) or isinstance(embedding_dim, bool) or embedding_dim <= 0:
+            raise ValueError("embedding_dim must be a positive integer")
 
-        if num_heads <= 0 or embedding_dim % num_heads:
+        if not isinstance(num_heads, int) or isinstance(num_heads, bool) or num_heads <= 0:
+            raise ValueError("num_heads must be a positive integer")
+        if embedding_dim % num_heads:
+            raise ValueError("embedding_dim must be divisible by num_heads")
+
+        if not isinstance(window_size, (tuple, list)) or len(window_size) != 3 or any(
+            not isinstance(v, int) or isinstance(v, bool) or v <= 0
+            for v in window_size
+        ):
             raise ValueError(
-                "embedding_dim must be divisible by num_heads"
+                "window_size must contain three positive integers"
             )
 
-        if len(window_size) != 3 or any(v <= 0 for v in window_size):
-            raise ValueError("window_size must contain three positive values")
-
-        if len(shift_size) != 3:
+        if not isinstance(shift_size, (tuple, list)) or len(shift_size) != 3:
             raise ValueError("shift_size must contain three values")
 
-        if any(v < 0 for v in shift_size):
-            raise ValueError("shift_size cannot contain negative values")
+        if any(
+            not isinstance(v, int) or isinstance(v, bool) or v < 0
+            for v in shift_size
+        ):
+            raise ValueError(
+                "shift_size must contain three non-negative integers"
+            )
 
         if any(s >= w for s, w in zip(shift_size, window_size)):
             raise ValueError("Every shift must be smaller than its window")

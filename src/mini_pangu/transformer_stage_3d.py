@@ -39,10 +39,10 @@ class TransformerStage3D(nn.Module):
         if not isinstance(depth, int) or isinstance(depth, bool) or depth <= 0:
             raise ValueError("depth must be a positive integer")
 
-        if not isinstance(embedding_dim, int) or embedding_dim <= 0:
+        if not isinstance(embedding_dim, int) or isinstance(embedding_dim, bool) or embedding_dim <= 0:
             raise ValueError("embedding_dim must be a positive integer")
 
-        if not isinstance(num_heads, int) or num_heads <= 0:
+        if not isinstance(num_heads, int) or isinstance(num_heads, bool) or num_heads <= 0:
             raise ValueError("num_heads must be a positive integer")
 
         if embedding_dim % num_heads:
@@ -50,8 +50,9 @@ class TransformerStage3D(nn.Module):
                 "embedding_dim must be divisible by num_heads"
             )
 
-        if len(window_size) != 3 or any(
-            not isinstance(v, int) or v <= 0 for v in window_size
+        if not isinstance(window_size, (tuple, list)) or len(window_size) != 3 or any(
+            not isinstance(v, int) or isinstance(v, bool) or v <= 0
+            for v in window_size
         ):
             raise ValueError(
                 "window_size must contain three positive integers"
@@ -62,12 +63,12 @@ class TransformerStage3D(nn.Module):
         if shift_size is None:
             shift_size = tuple(size // 2 for size in window_size)
         else:
-            if len(shift_size) != 3:
+            if not isinstance(shift_size, (tuple, list)) or len(shift_size) != 3:
                 raise ValueError(
                     "shift_size must contain three values"
                 )
             if any(
-                not isinstance(v, int) or v < 0
+                not isinstance(v, int) or isinstance(v, bool) or v < 0
                 for v in shift_size
             ):
                 raise ValueError(

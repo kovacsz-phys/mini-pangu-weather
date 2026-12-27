@@ -190,5 +190,29 @@ class TestTransformerBlock3D(unittest.TestCase):
         self.assertTrue(torch.isfinite(x.grad).all().item())
 
 
+
+    def test_integer_parameters_reject_booleans_and_floats(self):
+        invalid_configurations = (
+            {"embedding_dim": True},
+            {"embedding_dim": 48.0},
+            {"num_heads": True},
+            {"num_heads": 4.0},
+            {"window_size": (True, 4, 4)},
+            {"window_size": (2, 4.0, 4)},
+            {"shift_size": (True, 0, 0)},
+            {"shift_size": (0, 1.0, 0)},
+            {"window_size": None},
+            {"window_size": "244"},
+            {"window_size": (2, 4)},
+            {"shift_size": None},
+            {"shift_size": "000"},
+            {"shift_size": (0, 0)},
+        )
+
+        for configuration in invalid_configurations:
+            with self.subTest(configuration=configuration):
+                with self.assertRaises((TypeError, ValueError)):
+                    TransformerBlock3D(**configuration)
+
 if __name__ == "__main__":
     unittest.main()

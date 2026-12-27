@@ -11,6 +11,12 @@ from unittest.mock import patch
 import numpy as np
 import torch
 
+from mini_pangu import (
+    AtmosphericNormalization,
+    ModelConfig,
+    export_inference_checkpoint,
+)
+
 from mini_pangu.cli import (
     _parse_checkpoint_spec,
     _parse_file_spec,
@@ -561,6 +567,132 @@ class TestVerificationCommand(unittest.TestCase):
 
         self.assertIn("rmse", parsed)
         self.assertIn("mae", parsed)
+
+
+class TestEndToEndForecastWorkflow(unittest.TestCase):
+
+    def test_exported_checkpoint_forecast_and_verification(self):
+        initial_timestamp = datetime(2020, 1, 1, 0)
+        valid_timestamp = initial_timestamp + timedelta(hours=6)
+
+        pressure = torch.tensor([500.0, 850.0])
+        latitude = torch.tensor([-60.0, 0.0, 60.0])
+        longitude = torch.tensor([0.0, 90.0, 180.0, 270.0])
+
+        config = ModelConfig(
+            in_channels=2,
+            out_channels=2,
+            embedding_dim=4,
+            patch_size=(1, 1, 1),
+            num_heads=1,
+            depth=1,
+            window_size=(1, 2, 2),
+            use_relative_position_bias=False,
+            forecast_horizon_hours=6,
+        )
+
+        self.addCleanup(
+            torch.random.set_rng_state,
+            torch.random.get_rng_state(),
+        )
+        torch.manual_seed(42)
+        model = config.build_model()
+
+        normalization = AtmosphericNormalization(2, 2)
+        normalization.update(torch.randn(4, 2, 2, 3, 4))
+        normalization.finalize()
+
+        initial_data = ERA5LoadedData(
+            fields=torch.randn(1, 2, 2, 3, 4),
+            timestamps=(initial_timestamp,),
+            pressure_levels=(500, 850),
+            latitude=latitude.numpy(),
+            longitude=longitude.numpy(),
+        )
+
+        observation_data = ERA5LoadedData(
+            fields=torch.randn(1, 2, 2, 3, 4),
+            timestamps=(valid_timestamp,),
+            pressure_levels=(500, 850),
+            latitude=latitude.numpy(),
+            longitude=longitude.numpy(),
+        )
+
+        def load_synthetic_era5(file_specs, timestamps):
+            if timestamps == (initial_timestamp,):
+                return initial_data
+            if timestamps == (valid_timestamp,):
+                return observation_data
+            self.fail(f"Unexpected requested timestamps: {timestamps}")
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            checkpoint_path = root / "model_6h.pt"
+            artifact_path = root / "forecast.pt"
+            report_path = root / "verification.json"
+
+            export_inference_checkpoint(
+                path=checkpoint_path,
+                model=model,
+                normalization=normalization,
+                model_config=config,
+                pressure_hpa=pressure,
+                latitude_deg=latitude,
+                longitude_deg=longitude,
+                metadata={"source": "end-to-end-test"},
+            )
+
+            file_specs = [
+                (date(2020, 1, 1), root / "day.nc"),
+            ]
+
+            with patch(
+                "mini_pangu.cli.load_requested_era5",
+                side_effect=load_synthetic_era5,
+            ) as load_era5:
+                result = run_forecast(
+                    checkpoints=[(6, checkpoint_path)],
+                    file_specs=file_specs,
+                    initial_timestamp=initial_timestamp,
+                    forecast_hours=6,
+                    output_path=artifact_path,
+                    device="cpu",
+                )
+
+                self.assertEqual(result, artifact_path)
+                self.assertTrue(artifact_path.is_file())
+
+                verification_result = run_verification(
+                    artifact_path=artifact_path,
+                    file_specs=file_specs,
+                    output_path=report_path,
+                )
+
+            self.assertEqual(verification_result, report_path)
+            self.assertEqual(load_era5.call_count, 2)
+            self.assertTrue(report_path.is_file())
+
+            report = json.loads(report_path.read_text())
+
+            self.assertEqual(report["lead_times_hours"], [6])
+            self.assertEqual(
+                report["valid_times"],
+                ["2020-01-01T06:00:00"],
+            )
+            self.assertEqual(
+                report["metric_dimensions"],
+                ["lead_time", "channel", "pressure_level"],
+            )
+            self.assertEqual(len(report["rmse"]), 1)
+            self.assertEqual(len(report["mae"]), 1)
+            self.assertTrue(
+                all(
+                    np.isfinite(value)
+                    for metric in (report["rmse"], report["mae"])
+                    for channel in metric[0]
+                    for value in channel
+                )
+            )
 
 
 if __name__ == "__main__":

@@ -185,6 +185,9 @@ class TestRunStreamingExperiment(unittest.TestCase):
                 )
             self.assertEqual(loader.calls, calls_before_rejection)
 
+            # Simulate interruption during the final metrics JSONL append.
+            metrics.write_bytes(b'{"epoch": 1, "validation_loss":')
+
             experiment, trainer = run_streaming_experiment(
                 **args,
                 resume_from=experiment_directory,

@@ -184,7 +184,25 @@ class ExperimentManager:
         manager._finalized = False
         manager._last_epoch = 0
 
+        # Recover only an incomplete, unterminated final JSONL record.
         try:
+            metric_data = manager.metrics_path.read_bytes()
+            if metric_data and not metric_data.endswith(b"\n"):
+                final_line_start = metric_data.rfind(b"\n") + 1
+                final_fragment = metric_data[final_line_start:]
+                try:
+                    json.loads(final_fragment.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    with manager.metrics_path.open("r+b") as stream:
+                        stream.truncate(final_line_start)
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                else:
+                    with manager.metrics_path.open("ab") as stream:
+                        stream.write(b"\n")
+                        stream.flush()
+                        os.fsync(stream.fileno())
+
             with manager.metrics_path.open("r", encoding="utf-8") as stream:
                 for line_number, line in enumerate(stream, start=1):
                     if not line.strip():

@@ -168,6 +168,30 @@ class TestExperimentManager(unittest.TestCase):
         ]
         self.assertEqual([item["epoch"] for item in records], [1, 2, 3])
 
+    def test_reopen_discards_incomplete_final_metric_record(self):
+        manager = self.make_manager()
+        manager.log_epoch({"epoch": 1, "validation_loss": 1.0})
+        complete_log = manager.metrics_path.read_bytes()
+        with manager.metrics_path.open("ab") as stream:
+            stream.write(b'{"epoch": 2, "validation_loss":')
+
+        reopened = ExperimentManager.reopen(manager.directory, self.config)
+
+        self.assertEqual(reopened._last_epoch, 1)
+        self.assertEqual(manager.metrics_path.read_bytes(), complete_log)
+
+    def test_reopen_restores_missing_newline_on_complete_final_record(self):
+        manager = self.make_manager()
+        manager.log_epoch({"epoch": 1, "validation_loss": 1.0})
+        manager.metrics_path.write_bytes(
+            manager.metrics_path.read_bytes().rstrip(b"\n")
+        )
+
+        reopened = ExperimentManager.reopen(manager.directory, self.config)
+
+        self.assertEqual(reopened._last_epoch, 1)
+        self.assertTrue(manager.metrics_path.read_bytes().endswith(b"\n"))
+
     def test_reopen_rejects_configuration_mismatch(self):
         manager = self.make_manager()
         other_config = ExperimentConfig(
@@ -195,8 +219,8 @@ class TestExperimentManager(unittest.TestCase):
     def test_reopen_rejects_non_contiguous_metric_log(self):
         manager = self.make_manager()
         manager.metrics_path.write_text(
-            '{"epoch": 1, "validation_loss": 1.0}\\n'
-            '{"epoch": 3, "validation_loss": 0.7}\\n',
+            '{"epoch": 1, "validation_loss": 1.0}\n'
+            '{"epoch": 3, "validation_loss": 0.7}\n',
             encoding="utf-8",
         )
         with self.assertRaisesRegex(ValueError, "metric log"):

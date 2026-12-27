@@ -52,7 +52,6 @@ class MiniPanguForecastModel3D(nn.Module):
         self.in_channels = in_channels
         self.out_channels = out_channels
         self.embedding_dim = embedding_dim
-        self.patch_size = tuple(patch_size)
         self.forecast_horizon_hours = forecast_horizon_hours
 
         self.encoder = MiniPanguEncoder3D(
@@ -69,10 +68,11 @@ class MiniPanguForecastModel3D(nn.Module):
             alternate_shift=alternate_shift,
         )
 
+        self.patch_size = self.encoder.patch_size
         self.decoder = PatchExpansionDecoder3D(
             embedding_dim=embedding_dim,
             output_channels=out_channels,
-            patch_size=patch_size,
+            patch_size=self.patch_size,
         )
 
     def forward(

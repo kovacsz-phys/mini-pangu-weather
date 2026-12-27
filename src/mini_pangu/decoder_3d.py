@@ -30,37 +30,33 @@ class PatchExpansionDecoder3D(nn.Module):
     ) -> None:
         super().__init__()
 
-        if (
-            not isinstance(embedding_dim, int)
-            or isinstance(embedding_dim, bool)
-            or embedding_dim <= 0
+        for name, value in (
+            ("embedding_dim", embedding_dim),
+            ("output_channels", output_channels),
         ):
-            raise ValueError("embedding_dim must be a positive integer")
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(f"{name} must be an integer")
+            if value <= 0:
+                raise ValueError(f"{name} must be positive")
 
         if (
-            not isinstance(output_channels, int)
-            or isinstance(output_channels, bool)
-            or output_channels <= 0
+            not isinstance(patch_size, Sequence)
+            or isinstance(patch_size, (str, bytes))
         ):
-            raise ValueError("output_channels must be a positive integer")
-
+            raise TypeError("patch_size must be a sequence of three integers")
         if len(patch_size) != 3:
             raise ValueError(
                 "patch_size must contain (vertical, latitude, longitude)"
             )
-
-        if any(
-            not isinstance(value, int)
-            or isinstance(value, bool)
-            or value <= 0
-            for value in patch_size
-        ):
-            raise ValueError("All patch dimensions must be positive integers")
+        for value in patch_size:
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError("Every patch dimension must be an integer")
+            if value <= 0:
+                raise ValueError("All patch dimensions must be positive")
 
         self.embedding_dim = embedding_dim
         self.output_channels = output_channels
         self.patch_size = tuple(patch_size)
-
         self.expansion = nn.ConvTranspose3d(
             in_channels=embedding_dim,
             out_channels=output_channels,
@@ -74,20 +70,21 @@ class PatchExpansionDecoder3D(nn.Module):
         output_shape: Sequence[int],
         expanded_shape: tuple[int, int, int],
     ) -> tuple[int, int, int]:
+        if (
+            not isinstance(output_shape, Sequence)
+            or isinstance(output_shape, (str, bytes))
+        ):
+            raise TypeError("output_shape must be a sequence of three integers")
         if len(output_shape) != 3:
             raise ValueError(
                 "output_shape must contain (vertical, latitude, longitude)"
             )
 
-        if any(
-            not isinstance(value, int)
-            or isinstance(value, bool)
-            or value <= 0
-            for value in output_shape
-        ):
-            raise ValueError(
-                "All output dimensions must be positive integers"
-            )
+        for value in output_shape:
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError("Every output dimension must be an integer")
+            if value <= 0:
+                raise ValueError("All output dimensions must be positive")
 
         requested = tuple(output_shape)
 

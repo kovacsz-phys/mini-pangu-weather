@@ -38,6 +38,10 @@ class TestMiniPanguForecastModel3D(unittest.TestCase):
             self.longitude.to(x.device),
         )
 
+    def test_encoder_and_decoder_share_validated_patch_size(self):
+        self.assertIs(self.model.patch_size, self.model.encoder.patch_size)
+        self.assertIs(self.model.patch_size, self.model.decoder.patch_size)
+
     def test_output_shape_matches_input_grid(self):
         output = self.predict()
 

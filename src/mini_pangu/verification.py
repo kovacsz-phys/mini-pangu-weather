@@ -31,6 +31,8 @@ def _coordinate(
     *,
     minimum: float | None = None,
     maximum: float | None = None,
+    minimum_exclusive: float | None = None,
+    maximum_exclusive: float | None = None,
 ) -> torch.Tensor:
     try:
         result = torch.as_tensor(values, dtype=torch.float32)
@@ -48,6 +50,12 @@ def _coordinate(
 
     if maximum is not None and (result > maximum).any().item():
         raise ValueError(f"{name} contains values above {maximum}")
+
+    if minimum_exclusive is not None and (result <= minimum_exclusive).any().item():
+        raise ValueError(f"{name} must contain values strictly above {minimum_exclusive}")
+
+    if maximum_exclusive is not None and (result >= maximum_exclusive).any().item():
+        raise ValueError(f"{name} must contain values strictly below {maximum_exclusive}")
 
     return result.detach().cpu().contiguous()
 
@@ -89,17 +97,25 @@ class ForecastArtifact:
         if not predictions.is_floating_point():
             raise TypeError("Forecast predictions must be floating-point")
 
+        if any(size == 0 for size in predictions.shape):
+            raise ValueError("Forecast dimensions must be non-zero")
+
         if not torch.isfinite(predictions).all().item():
             raise ValueError("Forecast predictions contain non-finite values")
 
-        pressure = _coordinate(self.pressure_hpa, "pressure_hpa")
+        pressure = _coordinate(
+            self.pressure_hpa, "pressure_hpa", minimum_exclusive=0.0
+        )
         latitude = _coordinate(
             self.latitude_deg,
             "latitude_deg",
             minimum=-90.0,
             maximum=90.0,
         )
-        longitude = _coordinate(self.longitude_deg, "longitude_deg")
+        longitude = _coordinate(
+            self.longitude_deg, "longitude_deg",
+            minimum=0.0, maximum_exclusive=360.0,
+        )
 
         if pressure.numel() != predictions.shape[3]:
             raise ValueError("Pressure coordinate count does not match forecast")
@@ -214,8 +230,11 @@ def load_forecast_artifact(
     if not isinstance(payload, dict) or set(payload) != required:
         raise ValueError("Forecast artifact has an invalid structure")
 
-    if payload["version"] != FORECAST_ARTIFACT_VERSION:
+    if type(payload["version"]) is not int or payload["version"] != FORECAST_ARTIFACT_VERSION:
         raise ValueError("Unsupported forecast artifact version")
+
+    if not isinstance(payload["initial_timestamp"], str):
+        raise ValueError("Forecast artifact timestamp is invalid")
 
     try:
         initial_timestamp = datetime.fromisoformat(
@@ -272,13 +291,34 @@ class ForecastVerification:
         if self.rmse.ndim != 3 or self.mae.ndim != 3:
             raise ValueError("Verification metrics must have shape [N, C, Z]")
 
+        if any(size == 0 for size in self.rmse.shape):
+            raise ValueError("Verification metric dimensions must be non-zero")
+
+        if not self.rmse.is_floating_point():
+            raise TypeError("rmse must be floating-point")
+
+        if not self.mae.is_floating_point():
+            raise TypeError("mae must be floating-point")
+
         if self.rmse.shape != self.mae.shape:
             raise ValueError("RMSE and MAE shapes must match")
 
-        if self.rmse.shape[0] != len(self.lead_times_hours):
+        if not isinstance(self.lead_times_hours, (tuple, list)):
+            raise TypeError("lead_times_hours must be a sequence")
+        lead_times = tuple(self.lead_times_hours)
+        if not lead_times or any(type(x) is not int or x <= 0 for x in lead_times):
+            raise ValueError("Lead times must be positive integers")
+        if tuple(sorted(set(lead_times))) != lead_times:
+            raise ValueError("Lead times must be strictly increasing")
+        if self.rmse.shape[0] != len(lead_times):
             raise ValueError("Metric count does not match lead times")
-
-        if len(self.valid_times) != len(self.lead_times_hours):
+        if not isinstance(self.valid_times, (tuple, list)):
+            raise TypeError("valid_times must be a sequence")
+        valid_times = tuple(
+            _validate_timestamp(value, "valid timestamp")
+            for value in self.valid_times
+        )
+        if len(valid_times) != len(lead_times):
             raise ValueError("Valid timestamp count does not match lead times")
 
         if not torch.isfinite(self.rmse).all().item():
@@ -286,6 +326,14 @@ class ForecastVerification:
 
         if not torch.isfinite(self.mae).all().item():
             raise ValueError("MAE contains non-finite values")
+
+        if (self.rmse < 0).any().item():
+            raise ValueError("RMSE must be non-negative")
+        if (self.mae < 0).any().item():
+            raise ValueError("MAE must be non-negative")
+
+        object.__setattr__(self, "lead_times_hours", lead_times)
+        object.__setattr__(self, "valid_times", valid_times)
 
 
 def verify_forecast(
@@ -331,6 +379,8 @@ def verify_forecast(
         raise ValueError(
             "observations must have shape [N, B, C, Z, H, W]"
         )
+    if any(size == 0 for size in observations.shape):
+        raise ValueError("Observation dimensions must be non-zero")
 
     if not observations.is_floating_point():
         raise TypeError("observations must be floating-point")
@@ -391,14 +441,17 @@ def verify_forecast(
     pressure = _coordinate(
         pressure_hpa,
         "pressure_hpa",
-        minimum=0.0,
+        minimum_exclusive=0.0,
     )
     if not torch.equal(pressure, artifact.pressure_hpa):
         raise ValueError(
             "Observation pressure coordinates do not match forecast coordinates"
         )
 
-    longitude = _coordinate(longitude_deg, "longitude_deg")
+    longitude = _coordinate(
+        longitude_deg, "longitude_deg",
+        minimum=0.0, maximum_exclusive=360.0,
+    )
     if not torch.equal(longitude, artifact.longitude_deg):
         raise ValueError(
             "Observation longitude coordinates do not match forecast coordinates"

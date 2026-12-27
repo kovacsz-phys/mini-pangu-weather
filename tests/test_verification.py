@@ -463,5 +463,117 @@ class TestForecastVerification(unittest.TestCase):
         self.assertEqual(result.valid_times, timestamps)
 
 
+
+
+    def test_artifact_rejects_non_positive_pressure(self):
+        for value in (0.0, -1.0):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    ForecastArtifact(
+                        self.forecast, self.initial_timestamp,
+                        torch.tensor([value, 850.0]), self.latitude,
+                        self.longitude, {},
+                    )
+
+    def test_artifact_rejects_invalid_longitude(self):
+        for value in (-0.1, 360.0):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    ForecastArtifact(
+                        self.forecast, self.initial_timestamp,
+                        self.pressure, self.latitude,
+                        torch.tensor([0.0, 90.0, 180.0, value]), {},
+                    )
+
+    def test_artifact_rejects_empty_forecast_dimensions(self):
+        forecast = HierarchicalForecast(
+            forecasts=torch.zeros(0, 2, 2, 2, 3, 4),
+            lead_times_hours=(6, 24),
+        )
+        with self.assertRaisesRegex(ValueError, "dimensions must be non-zero"):
+            ForecastArtifact(
+                forecast, self.initial_timestamp, self.pressure,
+                self.latitude, self.longitude, {},
+            )
+
+    def test_verification_rejects_invalid_observation_coordinates(self):
+        with self.assertRaises(ValueError):
+            verify_forecast(
+                self.artifact, self.make_observations(),
+                self.make_timestamps(), self.latitude,
+                torch.tensor([0.0, 850.0]), self.longitude,
+            )
+        with self.assertRaises(ValueError):
+            verify_forecast(
+                self.artifact, self.make_observations(),
+                self.make_timestamps(), self.latitude, self.pressure,
+                torch.tensor([0.0, 90.0, 180.0, 360.0]),
+            )
+
+    def test_verification_rejects_empty_observations(self):
+        with self.assertRaisesRegex(ValueError, "dimensions must be non-zero"):
+            verify_forecast(
+                self.artifact, torch.zeros(2, 1, 2, 2, 0, 4),
+                self.make_timestamps(), self.latitude,
+                self.pressure, self.longitude,
+            )
+
+    def test_verification_metrics_require_floating_point(self):
+        with self.assertRaisesRegex(TypeError, "rmse must be floating-point"):
+            ForecastVerification(
+                torch.zeros(2, 2, 2, dtype=torch.int64),
+                torch.zeros(2, 2, 2), (6, 24), self.make_timestamps(),
+            )
+
+    def test_verification_metrics_must_be_non_negative(self):
+        with self.assertRaisesRegex(ValueError, "RMSE must be non-negative"):
+            ForecastVerification(
+                torch.full((2, 2, 2), -1.0),
+                torch.zeros(2, 2, 2), (6, 24), self.make_timestamps(),
+            )
+
+    def test_verification_rejects_invalid_lead_times(self):
+        for lead_times in ((6, 6), (24, 6), (0, 24), (True, 24), ()):
+            with self.subTest(lead_times=lead_times):
+                with self.assertRaises((TypeError, ValueError)):
+                    ForecastVerification(
+                        torch.zeros(2, 2, 2), torch.zeros(2, 2, 2),
+                        lead_times, self.make_timestamps(),
+                    )
+
+    def test_verification_rejects_invalid_valid_timestamps(self):
+        with self.assertRaises(TypeError):
+            ForecastVerification(
+                torch.zeros(2, 2, 2), torch.zeros(2, 2, 2),
+                (6, 24), (self.make_timestamps()[0], "invalid"),
+            )
+
+    def test_loader_rejects_boolean_artifact_version(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "forecast.pt"
+            save_forecast_artifact(
+                path, self.forecast, self.initial_timestamp,
+                self.pressure, self.latitude, self.longitude,
+            )
+            payload = torch.load(path, weights_only=False)
+            payload["version"] = True
+            torch.save(payload, path)
+            with self.assertRaisesRegex(ValueError, "version"):
+                load_forecast_artifact(path)
+
+    def test_loader_rejects_non_string_timestamp(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "forecast.pt"
+            save_forecast_artifact(
+                path, self.forecast, self.initial_timestamp,
+                self.pressure, self.latitude, self.longitude,
+            )
+            payload = torch.load(path, weights_only=False)
+            payload["initial_timestamp"] = 20200101
+            torch.save(payload, path)
+            with self.assertRaisesRegex(ValueError, "timestamp"):
+                load_forecast_artifact(path)
+
+
 if __name__ == "__main__":
     unittest.main()

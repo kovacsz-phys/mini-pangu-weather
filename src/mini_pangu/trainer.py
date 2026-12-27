@@ -348,6 +348,35 @@ class ForecastTrainer:
         if len(state["history"]) != completed:
             raise ValueError("History length does not match completed_epochs")
 
+        expected_metrics = {
+            "epoch",
+            "train_loss",
+            "train_mse",
+            "train_mae",
+            "validation_loss",
+            "validation_mse",
+            "validation_mae",
+            "learning_rate",
+        }
+        for index, record in enumerate(state["history"], start=1):
+            if not isinstance(record, dict) or set(record) != expected_metrics:
+                raise ValueError("History contains an invalid epoch record")
+            if type(record["epoch"]) is not int or record["epoch"] != index:
+                raise ValueError("History epoch sequence is invalid")
+            for metric in expected_metrics - {"epoch"}:
+                value = record[metric]
+                if (
+                    not isinstance(value, (int, float))
+                    or isinstance(value, bool)
+                    or not math.isfinite(value)
+                ):
+                    raise ValueError(f"History metric {metric} must be finite")
+
+        if without_improvement > completed:
+            raise ValueError(
+                "epochs_without_improvement cannot exceed completed_epochs"
+            )
+
         if not isinstance(state["stopped"], bool):
             raise ValueError("stopped must be a boolean")
 

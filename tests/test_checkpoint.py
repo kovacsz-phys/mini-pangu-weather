@@ -164,6 +164,34 @@ class TestCheckpoint(unittest.TestCase):
                 else:
                     self.assertEqual(first_value, second_value)
 
+    def test_rng_validation_rejects_malformed_accelerator_states(self):
+        original_state = capture_rng_state()
+
+        invalid_states = (
+            ("CUDA", "torch_cuda", [torch.empty(0, dtype=torch.uint8)]),
+            ("CUDA dtype", "torch_cuda", [torch.ones(4, dtype=torch.int64)]),
+            (
+                "CUDA dimensions",
+                "torch_cuda",
+                [torch.ones(2, 2, dtype=torch.uint8)],
+            ),
+            ("MPS", "torch_mps", torch.empty(0, dtype=torch.uint8)),
+            ("MPS dtype", "torch_mps", torch.ones(4, dtype=torch.int64)),
+            (
+                "MPS dimensions",
+                "torch_mps",
+                torch.ones(2, 2, dtype=torch.uint8),
+            ),
+        )
+
+        for case, key, invalid_value in invalid_states:
+            with self.subTest(case=case):
+                state = dict(original_state)
+                state[key] = invalid_value
+
+                with self.assertRaisesRegex(ValueError, "RNG state"):
+                    restore_rng_state(state)
+
     def test_rng_capture_and_restore(self):
         random.seed(123)
         np.random.seed(123)
@@ -419,6 +447,194 @@ class TestCheckpoint(unittest.TestCase):
                 self.assertTrue(torch.equal(value, original_state[key]))
 
             self.assertEqual(restored.completed_epochs, 0)
+
+    def test_malformed_history_is_rejected_transactionally(self):
+        trainer = self.make_trainer()
+        train_loader, validation_loader = self.make_loaders()
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "malformed-history.pt"
+            save_checkpoint(path, trainer, train_loader, validation_loader)
+
+            payload = torch.load(path, weights_only=False)
+            payload["training"]["completed_epochs"] = 1
+            payload["training"]["history"] = [{}]
+            torch.save(payload, path)
+
+            restored = self.make_trainer()
+            restored_train, restored_validation = self.make_loaders()
+            original_state = {
+                key: value.clone()
+                for key, value in restored.model.state_dict().items()
+            }
+
+            with self.assertRaisesRegex(ValueError, "History"):
+                load_checkpoint(
+                    path,
+                    restored,
+                    restored_train,
+                    restored_validation,
+                    map_location="cpu",
+                )
+
+            for key, value in restored.model.state_dict().items():
+                self.assertTrue(torch.equal(value, original_state[key]))
+
+            self.assertEqual(restored.completed_epochs, 0)
+            self.assertEqual(restored.history, [])
+
+    def test_invalid_loader_generator_state_is_rejected_transactionally(self):
+        trainer = self.make_trainer()
+        train_loader, validation_loader = self.make_loaders()
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "invalid-generator.pt"
+            save_checkpoint(path, trainer, train_loader, validation_loader)
+
+            payload = torch.load(path, weights_only=False)
+            generator_key = next(iter(payload["loader_generators"]["train"]))
+            payload["loader_generators"]["train"][generator_key] = torch.empty(
+                0, dtype=torch.uint8
+            )
+            torch.save(payload, path)
+
+            restored = self.make_trainer()
+            restored_train, restored_validation = self.make_loaders()
+            original_model = {
+                key: value.clone()
+                for key, value in restored.model.state_dict().items()
+            }
+            train_state = restored_train.generator.get_state().clone()
+            validation_state = restored_validation.generator.get_state().clone()
+
+            with self.assertRaisesRegex(ValueError, "generator state"):
+                load_checkpoint(
+                    path,
+                    restored,
+                    restored_train,
+                    restored_validation,
+                    map_location="cpu",
+                )
+
+            for key, value in restored.model.state_dict().items():
+                self.assertTrue(torch.equal(value, original_model[key]))
+
+            self.assertEqual(restored.completed_epochs, 0)
+            self.assertEqual(restored.history, [])
+            self.assertTrue(
+                torch.equal(restored_train.generator.get_state(), train_state)
+            )
+            self.assertTrue(
+                torch.equal(
+                    restored_validation.generator.get_state(),
+                    validation_state,
+                )
+            )
+
+    def test_invalid_rng_state_is_rejected_transactionally(self):
+        trainer = self.make_trainer()
+        train_loader, validation_loader = self.make_loaders()
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "invalid-rng.pt"
+            save_checkpoint(path, trainer, train_loader, validation_loader)
+
+            payload = torch.load(path, weights_only=False)
+            payload["rng"]["torch_cpu"] = torch.empty(0, dtype=torch.uint8)
+            torch.save(payload, path)
+
+            restored = self.make_trainer()
+            restored_train, restored_validation = self.make_loaders()
+            original_model = {
+                key: value.clone()
+                for key, value in restored.model.state_dict().items()
+            }
+            train_state = restored_train.generator.get_state().clone()
+            validation_state = restored_validation.generator.get_state().clone()
+
+            python_state = random.getstate()
+            numpy_state = np.random.get_state()
+            torch_state = torch.get_rng_state().clone()
+
+            with self.assertRaisesRegex(ValueError, "RNG state"):
+                load_checkpoint(
+                    path,
+                    restored,
+                    restored_train,
+                    restored_validation,
+                    map_location="cpu",
+                )
+
+            self.assertEqual(random.getstate(), python_state)
+
+            current_numpy_state = np.random.get_state()
+            self.assertEqual(current_numpy_state[0], numpy_state[0])
+            np.testing.assert_array_equal(
+                current_numpy_state[1], numpy_state[1]
+            )
+            self.assertEqual(current_numpy_state[2:], numpy_state[2:])
+            self.assertTrue(torch.equal(torch.get_rng_state(), torch_state))
+
+            for key, value in restored.model.state_dict().items():
+                self.assertTrue(torch.equal(value, original_model[key]))
+
+            self.assertEqual(restored.completed_epochs, 0)
+            self.assertEqual(restored.history, [])
+            self.assertTrue(
+                torch.equal(restored_train.generator.get_state(), train_state)
+            )
+            self.assertTrue(
+                torch.equal(
+                    restored_validation.generator.get_state(),
+                    validation_state,
+                )
+            )
+
+    def test_training_checkpoint_loaders_reject_invalid_version_and_metadata(self):
+        trainer = self.make_trainer()
+        train_loader, validation_loader = self.make_loaders()
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "invalid-metadata.pt"
+            save_checkpoint(path, trainer, train_loader, validation_loader)
+
+            original_payload = torch.load(path, weights_only=False)
+
+            invalid_cases = (
+                ("boolean version", "version", True, "version"),
+                ("non-dictionary metadata", "metadata", [], "metadata"),
+            )
+
+            for case, field, invalid_value, message in invalid_cases:
+                with self.subTest(case=case):
+                    payload = dict(original_payload)
+                    payload[field] = invalid_value
+                    torch.save(payload, path)
+
+                    restored = self.make_trainer()
+                    restored_train, restored_validation = self.make_loaders()
+
+                    with self.assertRaisesRegex(ValueError, message):
+                        load_checkpoint(
+                            path,
+                            restored,
+                            restored_train,
+                            restored_validation,
+                            map_location="cpu",
+                        )
+
+                    normalization = self.make_normalization()
+                    original_mean = normalization.mean.clone()
+
+                    with self.assertRaisesRegex(ValueError, message):
+                        load_checkpoint_normalization(path, normalization)
+
+                    self.assertTrue(
+                        torch.equal(normalization.mean, original_mean)
+                    )
+
+                    self.assertEqual(restored.completed_epochs, 0)
+                    self.assertEqual(restored.history, [])
 
     def test_invalid_best_loss_is_rejected(self):
         trainer = self.make_trainer()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import os
 import random
 import tempfile
@@ -52,6 +53,8 @@ def restore_rng_state(state: dict[str, Any]) -> None:
     if not isinstance(state, dict) or set(state) != required:
         raise ValueError("RNG state has an invalid structure")
 
+    _validate_rng_state(state)
+
     random.setstate(state["python"])
     np.random.set_state(state["numpy"])
     torch.set_rng_state(state["torch_cpu"].cpu())
@@ -61,6 +64,114 @@ def restore_rng_state(state: dict[str, Any]) -> None:
 
     if state["torch_mps"] is not None and torch.backends.mps.is_available():
         torch.mps.set_rng_state(state["torch_mps"].cpu())
+
+
+def _validate_rng_state(state: dict[str, Any]) -> None:
+    required = {
+        "python",
+        "numpy",
+        "torch_cpu",
+        "torch_cuda",
+        "torch_mps",
+    }
+    if not isinstance(state, dict) or set(state) != required:
+        raise ValueError("RNG state has an invalid structure")
+
+    try:
+        random.Random().setstate(state["python"])
+        np.random.RandomState().set_state(state["numpy"])
+
+        cpu_generator = torch.Generator(device="cpu")
+        cpu_generator.set_state(state["torch_cpu"].cpu())
+
+        cuda_states = state["torch_cuda"]
+        if cuda_states is not None:
+            if not isinstance(cuda_states, (list, tuple)) or any(
+                not isinstance(item, torch.Tensor)
+                or item.dtype != torch.uint8
+                or item.ndim != 1
+                or item.numel() == 0
+                for item in cuda_states
+            ):
+                raise ValueError("CUDA RNG state is invalid")
+            if torch.cuda.is_available():
+                if len(cuda_states) != torch.cuda.device_count():
+                    raise ValueError("CUDA RNG device count does not match")
+                for index, item in enumerate(cuda_states):
+                    torch.Generator(device=f"cuda:{index}").set_state(
+                        item.cpu()
+                    )
+
+        mps_state = state["torch_mps"]
+        if mps_state is not None:
+            if (
+                not isinstance(mps_state, torch.Tensor)
+                or mps_state.dtype != torch.uint8
+                or mps_state.ndim != 1
+                or mps_state.numel() == 0
+            ):
+                raise ValueError("MPS RNG state is invalid")
+            if torch.backends.mps.is_available():
+                torch.Generator(device="mps").set_state(mps_state.cpu())
+
+    except (TypeError, ValueError, RuntimeError, AttributeError) as error:
+        raise ValueError("RNG state is invalid") from error
+
+
+def _validate_checkpoint_restore(
+    payload: dict[str, Any],
+    trainer: ForecastTrainer,
+    train_loader: DataLoader | None,
+    validation_loader: DataLoader | None,
+) -> None:
+    if not isinstance(payload["metadata"], dict):
+        raise ValueError("Checkpoint metadata is invalid")
+
+    if not isinstance(payload["model"], dict):
+        raise ValueError("Checkpoint model state is invalid")
+
+    if not isinstance(payload["normalization"], dict):
+        raise ValueError("Checkpoint normalization state is invalid")
+
+    if not isinstance(payload["optimizer"], dict):
+        raise ValueError("Checkpoint optimizer state is invalid")
+
+    if payload["scheduler"] is not None and not isinstance(
+        payload["scheduler"], dict
+    ):
+        raise ValueError("Checkpoint scheduler state is invalid")
+
+    model_copy = copy.deepcopy(trainer.model)
+    model_copy.load_state_dict(payload["model"], strict=True)
+
+    normalization_copy = copy.deepcopy(trainer.normalization)
+    normalization_copy.load_state_dict(
+        payload["normalization"],
+        strict=True,
+    )
+    if not normalization_copy.fitted.item():
+        raise ValueError("Checkpoint contains unfitted normalization")
+
+    optimizer_copy = copy.deepcopy(trainer.optimizer)
+    optimizer_copy.load_state_dict(payload["optimizer"])
+
+    if trainer.scheduler is not None:
+        scheduler_copy = copy.deepcopy(trainer.scheduler)
+        scheduler_copy.load_state_dict(payload["scheduler"])
+
+    trainer_copy = copy.deepcopy(trainer)
+    trainer_copy.load_training_state_dict(payload["training"])
+
+    best_state = payload["training"].get("best_state")
+    if best_state is not None:
+        model_copy.load_state_dict(best_state, strict=True)
+
+    _validate_loader_states(
+        payload["loader_generators"],
+        train_loader,
+        validation_loader,
+    )
+    _validate_rng_state(payload["rng"])
 
 
 def _loader_generators(loader: DataLoader | None) -> dict[str, torch.Generator]:
@@ -131,6 +242,15 @@ def _validate_loader_states(
                     f"{name} DataLoader generator configuration "
                     "does not match the checkpoint"
                 )
+
+        for key, generator in available.items():
+            try:
+                candidate = torch.Generator(device=generator.device)
+                candidate.set_state(saved[key].cpu())
+            except (TypeError, ValueError, RuntimeError) as error:
+                raise ValueError(
+                    f"{name} DataLoader generator state is invalid"
+                ) from error
 
 
 def _restore_loader_states(
@@ -241,7 +361,10 @@ def load_checkpoint_normalization(
     if not isinstance(payload, dict):
         raise ValueError("Checkpoint must contain a dictionary")
 
-    if payload.get("version") != CHECKPOINT_VERSION:
+    if (
+        type(payload.get("version")) is not int
+        or payload["version"] != CHECKPOINT_VERSION
+    ):
         raise ValueError("Unsupported checkpoint version")
 
     required = {
@@ -258,9 +381,17 @@ def load_checkpoint_normalization(
     if set(payload) != required:
         raise ValueError("Checkpoint has an invalid structure")
 
+    if not isinstance(payload["metadata"], dict):
+        raise ValueError("Checkpoint metadata is invalid")
+
     state = payload["normalization"]
     if not isinstance(state, dict):
         raise ValueError("Checkpoint normalization state is invalid")
+
+    candidate = copy.deepcopy(normalization)
+    candidate.load_state_dict(state, strict=True)
+    if not candidate.fitted.item():
+        raise ValueError("Checkpoint contains unfitted normalization")
 
     normalization.load_state_dict(state, strict=True)
 
@@ -297,7 +428,10 @@ def load_checkpoint(
     if not isinstance(payload, dict):
         raise ValueError("Checkpoint must contain a dictionary")
 
-    if payload.get("version") != CHECKPOINT_VERSION:
+    if (
+        type(payload.get("version")) is not int
+        or payload["version"] != CHECKPOINT_VERSION
+    ):
         raise ValueError("Unsupported checkpoint version")
 
     required = {
@@ -318,8 +452,9 @@ def load_checkpoint(
     if (payload["scheduler"] is None) != (trainer.scheduler is None):
         raise ValueError("Scheduler configuration does not match checkpoint")
 
-    _validate_loader_states(
-        payload["loader_generators"],
+    _validate_checkpoint_restore(
+        payload,
+        trainer,
         train_loader,
         validation_loader,
     )

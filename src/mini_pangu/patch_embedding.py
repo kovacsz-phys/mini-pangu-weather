@@ -32,19 +32,33 @@ class PatchEmbedding3D(nn.Module):
     ) -> None:
         super().__init__()
 
-        if in_channels <= 0:
-            raise ValueError("in_channels must be positive")
+        for name, value in (
+            ("in_channels", in_channels),
+            ("embedding_dim", embedding_dim),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(f"{name} must be an integer")
+            if value <= 0:
+                raise ValueError(f"{name} must be positive")
 
-        if embedding_dim <= 0:
-            raise ValueError("embedding_dim must be positive")
+        if (
+            not isinstance(patch_size, Sequence)
+            or isinstance(patch_size, (str, bytes))
+        ):
+            raise TypeError("patch_size must be a sequence of three integers")
 
         if len(patch_size) != 3:
-            raise ValueError("patch_size must contain (vertical, latitude, longitude)")
+            raise ValueError(
+                "patch_size must contain (vertical, latitude, longitude)"
+            )
 
-        patch_size = tuple(int(value) for value in patch_size)
+        for value in patch_size:
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError("Every patch dimension must be an integer")
+            if value <= 0:
+                raise ValueError("All patch dimensions must be positive")
 
-        if any(value <= 0 for value in patch_size):
-            raise ValueError("All patch dimensions must be positive")
+        patch_size = tuple(patch_size)
 
         self.in_channels = in_channels
         self.embedding_dim = embedding_dim

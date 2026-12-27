@@ -31,6 +31,12 @@ class TestMiniPanguEncoder3D(unittest.TestCase):
         )
         self.assertEqual(output.shape, (2, 3, 3, 4, 16))
 
+    def test_patch_size_matches_patch_embedding(self):
+        self.assertIs(
+            self.model.patch_size,
+            self.model.patch_embedding.patch_size,
+        )
+
     def test_output_is_finite(self):
         output = self.model(
             self.x, self.pressure, self.latitude, self.longitude

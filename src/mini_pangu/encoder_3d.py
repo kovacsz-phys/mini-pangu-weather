@@ -46,7 +46,7 @@ class MiniPanguEncoder3D(nn.Module):
             patch_size=patch_size,
         )
 
-        self.patch_size = tuple(patch_size)
+        self.patch_size = self.patch_embedding.patch_size
         self.in_channels = in_channels
         self.embedding_dim = embedding_dim
 

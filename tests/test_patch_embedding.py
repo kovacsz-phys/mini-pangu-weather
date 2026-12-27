@@ -80,6 +80,27 @@ class TestPatchEmbedding3D(unittest.TestCase):
         with self.assertRaises(TypeError):
             model(torch.ones(1, 4, 3, 16, 16, dtype=torch.int32))
 
+    def test_integer_parameters_reject_booleans_and_floats(self):
+        invalid_configurations = (
+            {"in_channels": True},
+            {"in_channels": 4.0},
+            {"embedding_dim": True},
+            {"embedding_dim": 48.0},
+            {"patch_size": (True, 4, 4)},
+            {"patch_size": (1, 2.5, 4)},
+            {"patch_size": None},
+            {"patch_size": "144"},
+            {"patch_size": (1, 4)},
+        )
+        for configuration in invalid_configurations:
+            with self.subTest(configuration=configuration):
+                with self.assertRaises((TypeError, ValueError)):
+                    PatchEmbedding3D(**configuration)
+
+    def test_patch_size_is_stored_as_validated_integer_tuple(self):
+        model = PatchEmbedding3D(patch_size=[1, 4, 4])
+        self.assertEqual(model.patch_size, (1, 4, 4))
+
     def test_invalid_patch_size_is_rejected(self):
         with self.assertRaises(ValueError):
             PatchEmbedding3D(patch_size=(1, 0, 4))
